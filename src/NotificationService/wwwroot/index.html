@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hệ thống xử lý đơn hàng phân tán</title>
+  <script src="https://cdn.jsdelivr.net/npm/@microsoft/signalr@8.0.7/dist/browser/signalr.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --primary-hover: #2563eb;
+      --pending: #f59e0b;
+      --processing: #38bdf8;
+      --completed: #22c55e;
+      --failed: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px;
+    }
+    .container { max-width: 1200px; margin: 0 auto; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 24px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { margin: 0; font-size: 1.5rem; }
+    .conn-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      font-size: 0.875rem;
+    }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--failed); }
+    .dot.connected { background: var(--completed); }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+      margin-bottom: 20px;
+    }
+    @media (max-width: 900px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+    }
+    .card h2 { margin-top: 0; font-size: 1.1rem; margin-bottom: 14px; }
+    label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 4px; }
+    input, select {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #0f172a;
+      color: var(--text);
+      margin-bottom: 10px;
+    }
+    .row { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 8px; }
+    button {
+      cursor: pointer;
+      border: none;
+      border-radius: 8px;
+      padding: 9px 14px;
+      font-weight: 600;
+      color: #fff;
+      background: var(--primary);
+    }
+    button:hover { background: var(--primary-hover); }
+    button.secondary { background: #475569; }
+    button.danger { background: #dc2626; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .badge-Pending { background: var(--pending); }
+    .badge-Processing { background: var(--processing); }
+    .badge-Completed { background: var(--completed); }
+    .badge-Failed { background: var(--failed); color: #fff; }
+    .feed {
+      max-height: 310px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .feed-item {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      font-size: 0.86rem;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td {
+      text-align: left;
+      padding: 10px 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    th { color: var(--muted); font-weight: 600; }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.82rem; }
+    pre {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      padding: 12px;
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 0.82rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Hệ thống Xử lý Đơn hàng Phân tán</h1>
+        <div style="color: var(--muted); font-size: 0.88rem; margin-top: 4px;">
+          Order API + RabbitMQ + Order Worker + PostgreSQL + SignalR Notification
+        </div>
+      </div>
+      <div class="conn-pill">
+        <span id="signalrDot" class="dot"></span>
+        <span id="signalrStatus">SignalR: Đang kết nối...</span>
+      </div>
+    </header>
+
+    <div class="card" style="margin-bottom: 20px;">
+      <div style="display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px; align-items: end;">
+        <div>
+          <label for="apiUrl">Order API Base URL</label>
+          <input id="apiUrl" value="http://localhost:5001" />
+        </div>
+        <div>
+          <label for="hubUrl">Notification Hub URL</label>
+          <input id="hubUrl" value="/hubs/orders" />
+        </div>
+        <button onclick="reconnectAll()" style="margin-bottom: 10px;">Áp dụng &amp; Kết nối lại</button>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2>Tạo đơn hàng mới (POST /orders)</h2>
+        <label for="customerName">Khách hàng</label>
+        <input id="customerName" value="Nguyễn Văn A" />
+
+        <label for="customerEmail">Email</label>
+        <input id="customerEmail" value="nguyenvana@example.com" />
+
+        <div class="row">
+          <div>
+            <label for="productName">Sản phẩm</label>
+            <input id="productName" value="Laptop Dell XPS" />
+          </div>
+          <div>
+            <label for="quantity">Số lượng</label>
+            <input id="quantity" type="number" value="2" min="1" />
+          </div>
+          <div>
+            <label for="unitPrice">Đơn giá</label>
+            <input id="unitPrice" type="number" value="25000000" min="1" />
+          </div>
+        </div>
+
+        <div class="actions">
+          <button onclick="createOrder()">Gửi đơn hàng</button>
+          <button class="danger" onclick="fillAndCreateFailOrder()">Thử đơn lỗi (SL &gt; 100)</button>
+        </div>
+        <div id="createResult" style="margin-top: 10px; font-size: 0.85rem; color: var(--muted);"></div>
+      </div>
+
+      <div class="card">
+        <h2>Thông báo thời gian thực (SignalR)</h2>
+        <div id="feed" class="feed">
+          <div style="color: var(--muted); font-size: 0.88rem;">Chưa có sự kiện nào...</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom: 20px;">
+      <div class="toolbar">
+        <h2 style="margin: 0;">Danh sách đơn hàng (GET /orders)</h2>
+        <div style="display: flex; gap: 8px; align-items: center;">
+          <select id="statusFilter" onchange="loadOrders()" style="margin: 0; width: 160px;">
+            <option value="">Tất cả trạng thái</option>
+            <option value="Pending">Pending</option>
+            <option value="Processing">Processing</option>
+            <option value="Completed">Completed</option>
+            <option value="Failed">Failed</option>
+          </select>
+          <button class="secondary" onclick="loadOrders()">Làm mới</button>
+        </div>
+      </div>
+      <div style="overflow-x: auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Mã đơn</th>
+              <th>Khách hàng</th>
+              <th>Sản phẩm</th>
+              <th>Tổng tiền</th>
+              <th>Trạng thái</th>
+              <th>Ghi chú</th>
+              <th>Chi tiết</th>
+            </tr>
+          </thead>
+          <tbody id="ordersBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="detailCard" class="card" style="display: none;">
+      <h2>Chi tiết đơn hàng (GET /orders/{id})</h2>
+      <pre id="detailJson"></pre>
+    </div>
+  </div>
+
+  <script>
+    let connection = null;
+
+    function getApiUrl() {
+      return document.getElementById('apiUrl').value.replace(/\/+$/, '');
+    }
+
+    async function connectSignalR() {
+      if (connection) {
+        try { await connection.stop(); } catch {}
+      }
+
+      const hubUrl = document.getElementById('hubUrl').value.trim();
+      const dot = document.getElementById('signalrDot');
+      const statusEl = document.getElementById('signalrStatus');
+
+      connection = new signalR.HubConnectionBuilder()
+        .withUrl(hubUrl)
+        .withAutomaticReconnect()
+        .build();
+
+      connection.on('OrderStatusChanged', (evt) => {
+        prependNotification(evt);
+        loadOrders();
+      });
+
+      connection.onreconnecting(() => {
+        dot.classList.remove('connected');
+        statusEl.textContent = 'SignalR: Đang kết nối lại...';
+      });
+
+      connection.onreconnected(() => {
+        dot.classList.add('connected');
+        statusEl.textContent = 'SignalR: Đã kết nối';
+      });
+
+      connection.onclose(() => {
+        dot.classList.remove('connected');
+        statusEl.textContent = 'SignalR: Mất kết nối';
+      });
+
+      try {
+        await connection.start();
+        dot.classList.add('connected');
+        statusEl.textContent = 'SignalR: Đã kết nối';
+      } catch (err) {
+        dot.classList.remove('connected');
+        statusEl.textContent = 'SignalR: Lỗi kết nối';
+        console.error(err);
+      }
+    }
+
+    function prependNotification(evt) {
+      const feed = document.getElementById('feed');
+      if (feed.children.length === 1 && feed.children[0].textContent.includes('Chưa có sự kiện')) {
+        feed.innerHTML = '';
+      }
+
+      const div = document.createElement('div');
+      div.className = 'feed-item';
+      const time = new Date(evt.occurredAt).toLocaleTimeString('vi-VN');
+      div.innerHTML = `
+        <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+          <strong>${escapeHtml(evt.customerName)}</strong>
+          <span style="color: var(--muted);">${time}</span>
+        </div>
+        <div class="mono" style="color: var(--muted); margin-bottom:4px;">Order: ${evt.orderId}</div>
+        <div>
+          <span class="badge badge-${evt.previousStatus}">${evt.previousStatus}</span>
+          &rarr;
+          <span class="badge badge-${evt.newStatus}">${evt.newStatus}</span>
+          <span style="margin-left:6px; color: var(--muted);">${escapeHtml(evt.note || '')}</span>
+        </div>`;
+      feed.prepend(div);
+    }
+
+    async function createOrder() {
+      const payload = {
+        customerName: document.getElementById('customerName').value,
+        customerEmail: document.getElementById('customerEmail').value || null,
+        items: [{
+          productName: document.getElementById('productName').value,
+          quantity: Number(document.getElementById('quantity').value),
+          unitPrice: Number(document.getElementById('unitPrice').value)
+        }]
+      };
+
+      const resEl = document.getElementById('createResult');
+      try {
+        const res = await fetch(`${getApiUrl()}/orders`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          resEl.textContent = 'Lỗi tạo đơn: ' + JSON.stringify(data);
+          return;
+        }
+        resEl.textContent = `Đã tạo đơn ${data.id} (Trạng thái: ${data.status})`;
+        await loadOrders();
+      } catch (err) {
+        resEl.textContent = 'Không kết nối được Order API: ' + err.message;
+      }
+    }
+
+    async function fillAndCreateFailOrder() {
+      document.getElementById('productName').value = 'Card RTX 5090 (Hết hàng)';
+      document.getElementById('quantity').value = 150;
+      await createOrder();
+    }
+
+    async function loadOrders() {
+      const filter = document.getElementById('statusFilter').value;
+      const url = filter ? `${getApiUrl()}/orders?status=${encodeURIComponent(filter)}` : `${getApiUrl()}/orders`;
+      try {
+        const res = await fetch(url);
+        const orders = await res.json();
+        const tbody = document.getElementById('ordersBody');
+        tbody.innerHTML = orders.map(o => `
+          <tr>
+            <td class="mono">${o.id.slice(0, 8)}...</td>
+            <td>${escapeHtml(o.customerName)}</td>
+            <td>${o.items.map(i => `${escapeHtml(i.productName)} (x${i.quantity})`).join(', ')}</td>
+            <td>${Number(o.totalAmount).toLocaleString('vi-VN')} đ</td>
+            <td><span class="badge badge-${o.status}">${o.status}</span></td>
+            <td style="color: var(--muted); font-size:0.84rem;">${escapeHtml(o.statusNote || '')}</td>
+            <td><button class="secondary" onclick="viewDetail('${o.id}')">Xem</button></td>
+          </tr>
+        `).join('');
+      } catch (err) {
+        console.error('Load orders failed:', err);
+      }
+    }
+
+    async function viewDetail(id) {
+      const res = await fetch(`${getApiUrl()}/orders/${id}`);
+      const data = await res.json();
+      document.getElementById('detailCard').style.display = 'block';
+      document.getElementById('detailJson').textContent = JSON.stringify(data, null, 2);
+    }
+
+    function escapeHtml(text) {
+      const div = document.createElement('div');
+      div.textContent = text;
+      return div.innerHTML;
+    }
+
+    async function reconnectAll() {
+      await connectSignalR();
+      await loadOrders();
+    }
+
+    reconnectAll();
+  </script>
+</body>
+</html>
