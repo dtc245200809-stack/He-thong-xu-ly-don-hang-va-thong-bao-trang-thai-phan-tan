@@ -1,6 +1,7 @@
 using System.Text;
 using NotificationService.Hubs;
 using NotificationService.Services;
+using Shared.Logging;
 using Shared.Messaging;
 
 try
@@ -14,6 +15,7 @@ catch
 }
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Logging.AddDailyFileLogger("NotificationService");
 
 var hasExplicitUrls =
     !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ASPNETCORE_URLS")) ||
@@ -26,6 +28,12 @@ if (!hasExplicitUrls)
 }
 
 builder.Services.AddSignalR();
+builder.Services.AddRazorComponents()
+    .AddInteractiveServerComponents();
+builder.Services.AddHttpClient();
+
+builder.Services.AddScoped<DashboardSessionState>();
+builder.Services.AddScoped<OrderApiGateway>();
 
 builder.Services.AddCors(options =>
 {
@@ -45,8 +53,16 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<OrderStatusEventCo
 var app = builder.Build();
 
 app.UseCors();
-app.UseDefaultFiles();
-app.UseStaticFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = ctx =>
+    {
+        ctx.Context.Response.Headers["Cache-Control"] = "no-store, no-cache, must-revalidate";
+        ctx.Context.Response.Headers["Pragma"] = "no-cache";
+        ctx.Context.Response.Headers["Expires"] = "0";
+    }
+});
+app.UseAntiforgery();
 
 var publicOrderApiUrl = (builder.Configuration["OrderApi:PublicUrl"] ?? "http://localhost:5001").TrimEnd('/');
 
@@ -68,6 +84,8 @@ app.MapGet("/config", () => Results.Ok(new
 }));
 
 app.MapHub<OrderNotificationHub>("/hubs/orders");
+app.MapRazorComponents<NotificationService.Components.App>()
+    .AddInteractiveServerRenderMode();
 
 app.Run();
 

@@ -280,6 +280,147 @@ public class OrderWorkerTests
         Assert.Equal(8, compensatedProduct.StockQuantity);
     }
 
+    [Fact]
+    public async Task ProcessOrderAsync_MissingCorrelationId_BackfillsFromMessage_AndPreservesExistingCorrelationId()
+    {
+        await using var db = CreateInMemoryDb();
+        var missingCorrOrder = CreatePendingOrder(
+            customerName: "Backfill Correlation",
+            items: [new OrderItem { Id = Guid.NewGuid(), ProductName = "USB-C Cable", Quantity = 1, UnitPrice = 200_000m }]);
+        missingCorrOrder.CorrelationId = null;
+
+        var existingCorrOrder = CreatePendingOrder(
+            customerName: "Preserve Correlation",
+            items: [new OrderItem { Id = Guid.NewGuid(), ProductName = "Webcam HD", Quantity = 1, UnitPrice = 1_200_000m }]);
+        existingCorrOrder.CorrelationId = "original-trace-001";
+
+        db.Orders.AddRange(missingCorrOrder, existingCorrOrder);
+        await db.SaveChangesAsync();
+
+        var publisher = new RecordingStatusEventPublisher();
+        var processor = CreateProcessor(db, publisher, workerId: "worker-corr");
+
+        await processor.ProcessOrderAsync(new ProcessOrderMessage(
+            missingCorrOrder.Id,
+            missingCorrOrder.CustomerName,
+            missingCorrOrder.CreatedAt,
+            CorrelationId: "backfilled-trace-999"));
+
+        await processor.ProcessOrderAsync(new ProcessOrderMessage(
+            existingCorrOrder.Id,
+            existingCorrOrder.CustomerName,
+            existingCorrOrder.CreatedAt,
+            CorrelationId: "different-trace-777"));
+
+        var reloadedMissing = await db.Orders.AsNoTracking().SingleAsync(o => o.Id == missingCorrOrder.Id);
+        Assert.Equal(OrderStatus.Completed, reloadedMissing.Status);
+        Assert.Equal("backfilled-trace-999", reloadedMissing.CorrelationId);
+
+        var reloadedExisting = await db.Orders.AsNoTracking().SingleAsync(o => o.Id == existingCorrOrder.Id);
+        Assert.Equal(OrderStatus.Completed, reloadedExisting.Status);
+        Assert.Equal("original-trace-001", reloadedExisting.CorrelationId);
+
+        var missingOrderEvents = publisher.Events.Where(e => e.OrderId == missingCorrOrder.Id).ToList();
+        Assert.Equal(2, missingOrderEvents.Count);
+        Assert.All(missingOrderEvents, e => Assert.Equal("backfilled-trace-999", e.CorrelationId));
+    }
+
+    [Fact]
+    public async Task ProcessOrderAsync_PersistenceFailsAfterStockReservation_CompensatesCatalogStock()
+    {
+        var dbOptions = new DbContextOptionsBuilder<OrderDbContext>()
+            .UseInMemoryDatabase($"OrderWorkerTests_Fault_{Guid.NewGuid():N}")
+            .Options;
+
+        await using var db = new FaultInjectingOrderDbContext(dbOptions);
+        var product = new Product
+        {
+            Id = Guid.NewGuid(),
+            Sku = "COMP-TEST",
+            Name = "Tai nghe Sony WH-1000XM5",
+            UnitPrice = 7_900_000m,
+            StockQuantity = 10,
+            UpdatedAt = DateTime.UtcNow
+        };
+        db.Products.Add(product);
+
+        var order = CreatePendingOrder(
+            customerName: "Persistence Fault Buyer",
+            items: [new OrderItem { Id = Guid.NewGuid(), ProductName = "Tai nghe Sony WH-1000XM5", Quantity = 4, UnitPrice = 7_900_000m }]);
+        db.Orders.Add(order);
+        await db.SaveChangesAsync();
+
+        db.FailNextCompletedSave = true;
+
+        var publisher = new RecordingStatusEventPublisher();
+        var processor = CreateProcessor(db, publisher, workerId: "worker-fault");
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => processor.ProcessOrderAsync(
+            new ProcessOrderMessage(order.Id, order.CustomerName, order.CreatedAt)));
+
+        var compensatedProduct = await db.Products.SingleAsync(p => p.Id == product.Id);
+        Assert.Equal(10, compensatedProduct.StockQuantity);
+    }
+
+    [Fact]
+    public async Task ProcessOrderAsync_PublishStatusChangedThrowsAfterCommit_KeepsOrderFinalizedInDatabase()
+    {
+        await using var db = CreateInMemoryDb();
+        var order = CreatePendingOrder(
+            customerName: "Resilient Publisher Buyer",
+            items: [new OrderItem { Id = Guid.NewGuid(), ProductName = "Bàn phím Keychron", Quantity = 1, UnitPrice = 2_150_000m }]);
+        db.Orders.Add(order);
+        await db.SaveChangesAsync();
+
+        var publisher = new ThrowingOnFinalPublishEventPublisher();
+        var processor = CreateProcessor(db, publisher, workerId: "worker-resilient");
+
+        var handled = await processor.ProcessOrderAsync(
+            new ProcessOrderMessage(order.Id, order.CustomerName, order.CreatedAt, "trace-resilient"));
+
+        Assert.True(handled);
+
+        var finalizedOrder = await db.Orders
+            .AsNoTracking()
+            .Include(o => o.StatusHistory)
+            .SingleAsync(o => o.Id == order.Id);
+        Assert.Equal(OrderStatus.Completed, finalizedOrder.Status);
+        Assert.NotNull(finalizedOrder.ProcessingDurationMs);
+        Assert.Contains(finalizedOrder.StatusHistory, h => h.NewStatus == nameof(OrderStatus.Completed));
+    }
+
+    private sealed class FaultInjectingOrderDbContext : OrderDbContext
+    {
+        public bool FailNextCompletedSave { get; set; }
+
+        public FaultInjectingOrderDbContext(DbContextOptions<OrderDbContext> options) : base(options)
+        {
+        }
+
+        public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+        {
+            if (FailNextCompletedSave &&
+                ChangeTracker.Entries<Order>().Any(e => e.Entity.Status == OrderStatus.Completed))
+            {
+                FailNextCompletedSave = false;
+                throw new DbUpdateException("Simulated database failure during final order persistence.");
+            }
+
+            return base.SaveChangesAsync(cancellationToken);
+        }
+    }
+
+    private sealed class ThrowingOnFinalPublishEventPublisher : IOrderStatusEventPublisher
+    {
+        public void PublishStatusChanged(OrderStatusChangedEvent statusEvent)
+        {
+            if (statusEvent.NewStatus is nameof(OrderStatus.Completed) or nameof(OrderStatus.Failed))
+            {
+                throw new InvalidOperationException("Simulated RabbitMQ channel failure after DB commit.");
+            }
+        }
+    }
+
     private static OrderDbContext CreateInMemoryDb()
     {
         var options = new DbContextOptionsBuilder<OrderDbContext>()

@@ -111,7 +111,7 @@ public class OrderProcessingWorker : BackgroundService, IOrderStatusEventPublish
                         _logger.LogWarning(
                             "RabbitMQ channel shutdown while connection open: {ReplyText}. Triggering reconnect...",
                             args.ReplyText);
-                        reconnectCts.Cancel();
+                        TryCancel(reconnectCts);
                     }
                 };
 
@@ -121,7 +121,7 @@ public class OrderProcessingWorker : BackgroundService, IOrderStatusEventPublish
                     if (!stoppingToken.IsCancellationRequested)
                     {
                         _logger.LogWarning("RabbitMQ consumer cancelled by broker. Triggering reconnect...");
-                        reconnectCts.Cancel();
+                        TryCancel(reconnectCts);
                     }
                     return Task.CompletedTask;
                 };
@@ -133,11 +133,11 @@ public class OrderProcessingWorker : BackgroundService, IOrderStatusEventPublish
                         var handled = await HandleDeliveryAsync(ea, stoppingToken);
                         if (handled)
                         {
-                            AckOrNackSafe(ea.DeliveryTag, shouldAck: true, requeueOnNack: false);
+                            AckOrNackSafe(channel, ea.DeliveryTag, shouldAck: true, requeueOnNack: false);
                         }
                         else
                         {
-                            RouteToDeadLetterAndAck(ea, "Invalid or unprocessable ProcessOrderMessage payload");
+                            RouteToDeadLetterAndAck(channel, ea, "Invalid or unprocessable ProcessOrderMessage payload");
                         }
                     }
                     catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -149,11 +149,11 @@ public class OrderProcessingWorker : BackgroundService, IOrderStatusEventPublish
                         _logger.LogError(ex, "Unhandled error while processing delivery {DeliveryTag}", ea.DeliveryTag);
                         if (ea.Redelivered)
                         {
-                            RouteToDeadLetterAndAck(ea, ex.Message);
+                            RouteToDeadLetterAndAck(channel, ea, ex.Message);
                         }
                         else
                         {
-                            AckOrNackSafe(ea.DeliveryTag, shouldAck: false, requeueOnNack: true);
+                            AckOrNackSafe(channel, ea.DeliveryTag, shouldAck: false, requeueOnNack: true);
                         }
                     }
                 };
@@ -188,6 +188,10 @@ public class OrderProcessingWorker : BackgroundService, IOrderStatusEventPublish
             {
                 _logger.LogError(ex, "OrderWorker RabbitMQ consumer encountered an error. Retrying in 3s...");
                 await DelaySafeAsync(TimeSpan.FromSeconds(3), stoppingToken);
+            }
+            finally
+            {
+                CleanupRabbitMq();
             }
         }
 
@@ -226,12 +230,12 @@ public class OrderProcessingWorker : BackgroundService, IOrderStatusEventPublish
         return await processor.ProcessOrderAsync(message, cancellationToken);
     }
 
-    private void RouteToDeadLetterAndAck(BasicDeliverEventArgs ea, string failureReason)
+    private void RouteToDeadLetterAndAck(IModel channel, BasicDeliverEventArgs ea, string failureReason)
     {
         var workerId = _workerOptions.ResolveWorkerId();
         lock (_channelSync)
         {
-            if (_channel is not { IsOpen: true })
+            if (!ReferenceEquals(_channel, channel) || !channel.IsOpen)
             {
                 return;
             }
@@ -239,13 +243,13 @@ public class OrderProcessingWorker : BackgroundService, IOrderStatusEventPublish
             try
             {
                 RabbitMqHelper.PublishDeadLetter(
-                    _channel,
+                    channel,
                     ea.Body,
                     failureReason,
                     workerId,
                     ea.BasicProperties?.CorrelationId);
 
-                _channel.BasicAck(ea.DeliveryTag, multiple: false);
+                channel.BasicAck(ea.DeliveryTag, multiple: false);
                 _logger.LogWarning(
                     "[{WorkerId}] Routed delivery {DeliveryTag} to DLQ '{DlqQueue}' (Reason: {Reason})",
                     workerId,
@@ -256,28 +260,53 @@ public class OrderProcessingWorker : BackgroundService, IOrderStatusEventPublish
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to route delivery {DeliveryTag} to DLQ.", ea.DeliveryTag);
-                _channel.BasicNack(ea.DeliveryTag, multiple: false, requeue: false);
+                if (ReferenceEquals(_channel, channel) && channel.IsOpen)
+                {
+                    try
+                    {
+                        channel.BasicNack(ea.DeliveryTag, multiple: false, requeue: false);
+                    }
+                    catch
+                    {
+                        // Ignore NACK errors if channel closed concurrently.
+                    }
+                }
             }
         }
     }
 
-    private void AckOrNackSafe(ulong deliveryTag, bool shouldAck, bool requeueOnNack)
+    private void AckOrNackSafe(IModel channel, ulong deliveryTag, bool shouldAck, bool requeueOnNack)
     {
         lock (_channelSync)
         {
-            if (_channel is not { IsOpen: true })
+            if (!ReferenceEquals(_channel, channel) || !channel.IsOpen)
             {
                 return;
             }
 
             if (shouldAck)
             {
-                _channel.BasicAck(deliveryTag, multiple: false);
+                channel.BasicAck(deliveryTag, multiple: false);
             }
             else
             {
-                _channel.BasicNack(deliveryTag, multiple: false, requeue: requeueOnNack);
+                channel.BasicNack(deliveryTag, multiple: false, requeue: requeueOnNack);
             }
+        }
+    }
+
+    private static void TryCancel(CancellationTokenSource cts)
+    {
+        try
+        {
+            if (!cts.IsCancellationRequested)
+            {
+                cts.Cancel();
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            // Reconnect scope already disposed.
         }
     }
 

@@ -14,10 +14,13 @@ public class OrderStatusEventConsumer : BackgroundService
     private readonly RabbitMqOptions _rabbitOptions;
     private readonly ILogger<OrderStatusEventConsumer> _logger;
     private readonly object _channelSync = new();
+    private readonly object _statusSync = new();
 
     private IConnection? _connection;
     private IModel? _channel;
     private long _messagesBroadcasted;
+    private DateTime? _lastConnectedAt;
+    private string? _lastError;
 
     public bool IsConnected
     {
@@ -30,9 +33,45 @@ public class OrderStatusEventConsumer : BackgroundService
         }
     }
 
-    public DateTime? LastConnectedAt { get; private set; }
-    public string? LastError { get; private set; }
+    public DateTime? LastConnectedAt
+    {
+        get
+        {
+            lock (_statusSync)
+            {
+                return _lastConnectedAt;
+            }
+        }
+        private set
+        {
+            lock (_statusSync)
+            {
+                _lastConnectedAt = value;
+            }
+        }
+    }
+
+    public string? LastError
+    {
+        get
+        {
+            lock (_statusSync)
+            {
+                return _lastError;
+            }
+        }
+        private set
+        {
+            lock (_statusSync)
+            {
+                _lastError = value;
+            }
+        }
+    }
+
     public long MessagesBroadcasted => Interlocked.Read(ref _messagesBroadcasted);
+
+    public event Action<OrderStatusChangedEvent>? StatusEventReceived;
 
     public OrderStatusEventConsumer(
         IHubContext<OrderNotificationHub> hubContext,
@@ -73,8 +112,7 @@ public class OrderStatusEventConsumer : BackgroundService
                     _channel = channel;
                 }
 
-                LastConnectedAt = DateTime.UtcNow;
-                LastError = null;
+                MarkConnected();
 
                 connection.ConnectionShutdown += (_, args) =>
                 {
@@ -92,8 +130,7 @@ public class OrderStatusEventConsumer : BackgroundService
                 {
                     autoConnection.RecoverySucceeded += (_, _) =>
                     {
-                        LastConnectedAt = DateTime.UtcNow;
-                        LastError = null;
+                        MarkConnected();
                         _logger.LogInformation("RabbitMQ connection recovered successfully.");
                     };
 
@@ -151,6 +188,8 @@ public class OrderStatusEventConsumer : BackgroundService
 
                             Interlocked.Increment(ref _messagesBroadcasted);
 
+                            NotifyStatusEventReceived(statusEvent);
+
                             _logger.LogInformation(
                                 "Broadcasted SignalR notification for order {OrderId}: {Previous} -> {New}",
                                 statusEvent.OrderId,
@@ -160,9 +199,9 @@ public class OrderStatusEventConsumer : BackgroundService
 
                         lock (_channelSync)
                         {
-                            if (_channel is { IsOpen: true })
+                            if (ReferenceEquals(_channel, channel) && channel.IsOpen)
                             {
-                                _channel.BasicAck(ea.DeliveryTag, multiple: false);
+                                channel.BasicAck(ea.DeliveryTag, multiple: false);
                             }
                         }
                     }
@@ -175,9 +214,9 @@ public class OrderStatusEventConsumer : BackgroundService
                         _logger.LogError(ex, "Failed to process OrderStatusChangedEvent delivery {DeliveryTag}", ea.DeliveryTag);
                         lock (_channelSync)
                         {
-                            if (_channel is { IsOpen: true })
+                            if (ReferenceEquals(_channel, channel) && channel.IsOpen)
                             {
-                                _channel.BasicNack(ea.DeliveryTag, multiple: false, requeue: !ea.Redelivered);
+                                channel.BasicNack(ea.DeliveryTag, multiple: false, requeue: !ea.Redelivered);
                             }
                         }
                     }
@@ -213,6 +252,40 @@ public class OrderStatusEventConsumer : BackgroundService
             {
                 CleanupRabbitMq();
             }
+        }
+    }
+
+    private void NotifyStatusEventReceived(OrderStatusChangedEvent statusEvent)
+    {
+        var handlers = StatusEventReceived;
+        if (handlers is null)
+        {
+            return;
+        }
+
+        foreach (var handler in handlers.GetInvocationList().Cast<Action<OrderStatusChangedEvent>>())
+        {
+            try
+            {
+                handler(statusEvent);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "StatusEventReceived subscriber failed for order {OrderId} (EventId: {EventId}).",
+                    statusEvent.OrderId,
+                    statusEvent.EventId);
+            }
+        }
+    }
+
+    private void MarkConnected()
+    {
+        lock (_statusSync)
+        {
+            _lastConnectedAt = DateTime.UtcNow;
+            _lastError = null;
         }
     }
 

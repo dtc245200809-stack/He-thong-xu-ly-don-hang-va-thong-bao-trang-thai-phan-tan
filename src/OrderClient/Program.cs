@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using Microsoft.AspNetCore.SignalR.Client;
@@ -122,6 +123,9 @@ using var http = new HttpClient
     Timeout = TimeSpan.FromSeconds(15)
 };
 
+AuthResponse? currentSession = null;
+await LoginInteractiveAsync(allowSkip: true);
+
 while (!shutdownCts.IsCancellationRequested)
 {
     PrintMenu();
@@ -184,8 +188,16 @@ while (!shutdownCts.IsCancellationRequested)
                 await ShowMetricsAsync();
                 break;
 
+            case "10":
+                await DeleteOrderInteractiveAsync();
+                break;
+
+            case "11":
+                await LoginInteractiveAsync(allowSkip: false);
+                break;
+
             default:
-                WriteColored("Lựa chọn không hợp lệ. Vui lòng chọn từ 0 đến 9.", ConsoleColor.Yellow);
+                WriteColored("Lựa chọn không hợp lệ. Vui lòng chọn từ 0 đến 11.", ConsoleColor.Yellow);
                 break;
         }
     }
@@ -210,8 +222,11 @@ return;
 
 void PrintMenu()
 {
+    var userLabel = currentSession is null
+        ? "Chưa đăng nhập"
+        : $"{currentSession.User.Username} ({currentSession.User.Role})";
     WriteLineSafe();
-    WriteColored($"--- MENU CHÍNH [SignalR: {FormatHubState(hubConnection.State)}] ---", ConsoleColor.White);
+    WriteColored($"--- MENU CHÍNH [SignalR: {FormatHubState(hubConnection.State)} | User: {userLabel}] ---", ConsoleColor.White);
     WriteLineSafe("  1. Tạo đơn hàng hợp lệ mẫu (Pending -> Processing -> Completed)");
     WriteLineSafe("  2. Tạo đơn hàng lỗi mẫu (SL > 100 -> Failed)");
     WriteLineSafe("  3. Tạo đơn hàng tùy chỉnh (hỗ trợ nhiều sản phẩm)");
@@ -221,6 +236,8 @@ void PrintMenu()
     WriteLineSafe("  7. Kiểm tra trạng thái dịch vụ (Health & SignalR)");
     WriteLineSafe("  8. Hủy đơn Pending hoặc Chạy lại đơn Failed/Cancelled");
     WriteLineSafe("  9. Xem thống kê hiệu năng hệ thống (GET /orders/metrics)");
+    WriteLineSafe(" 10. Xóa đơn hàng (DELETE /orders/{id})");
+    WriteLineSafe(" 11. Đăng nhập / Đăng ký / Đổi tài khoản (JWT)");
     WriteLineSafe("  0. Thoát");
 }
 
@@ -377,7 +394,7 @@ async Task CreateCustomOrderInteractiveAsync()
 
 async Task ListOrdersInteractiveAsync()
 {
-    var statusFilter = ReadInput("Lọc trạng thái (Enter = Tất cả, hoặc Pending / Processing / Completed / Failed): ");
+    var statusFilter = ReadInput("Lọc trạng thái (Enter = Tất cả, hoặc Pending / Processing / Completed / Failed / Cancelled): ");
     var customerFilter = ReadInput("Lọc tên khách hàng (Enter = Tất cả): ");
     var queryParams = new List<string>();
     if (!string.IsNullOrWhiteSpace(statusFilter))
@@ -571,7 +588,8 @@ async Task CancelOrRetryOrderInteractiveAsync()
 
     var orderId = ResolveOrderId(idInput, recentOrders);
     var action = ReadInput("Chọn thao tác (1 = Hủy đơn Pending, 2 = Chạy lại đơn Failed/Cancelled): ");
-    var endpoint = action == "2" ? $"orders/{orderId}/retry" : $"orders/{orderId}/cancel";
+    var escapedOrderId = Uri.EscapeDataString(orderId);
+    var endpoint = action == "2" ? $"orders/{escapedOrderId}/retry" : $"orders/{escapedOrderId}/cancel";
 
     var resp = await http.PostAsync(endpoint, null, shutdownCts.Token);
     var body = await resp.Content.ReadAsStringAsync(shutdownCts.Token);
@@ -580,7 +598,15 @@ async Task CancelOrRetryOrderInteractiveAsync()
 
 async Task ShowMetricsAsync()
 {
-    var metrics = await http.GetFromJsonAsync<OrderMetricsResponse>("orders/metrics", shutdownCts.Token);
+    var resp = await http.GetAsync("orders/metrics", shutdownCts.Token);
+    if (!resp.IsSuccessStatusCode)
+    {
+        var errBody = await resp.Content.ReadAsStringAsync(shutdownCts.Token);
+        WriteColored($"Lỗi {(int)resp.StatusCode}: {(string.IsNullOrWhiteSpace(errBody) ? resp.ReasonPhrase : errBody)}", ConsoleColor.Red);
+        return;
+    }
+
+    var metrics = await resp.Content.ReadFromJsonAsync<OrderMetricsResponse>(cancellationToken: shutdownCts.Token);
     if (metrics is null)
     {
         WriteColored("Không đọc được dữ liệu metrics.", ConsoleColor.Yellow);
@@ -593,6 +619,79 @@ async Task ShowMetricsAsync()
     if (metrics.OrdersByWorker.Count > 0)
     {
         WriteLineSafe("  Phân bổ theo Worker: " + string.Join(", ", metrics.OrdersByWorker.Select(kv => $"{kv.Key}={kv.Value}")));
+    }
+}
+
+async Task DeleteOrderInteractiveAsync()
+{
+    var idInput = ReadInput("Nhập mã đơn cần xóa (hoặc số thứ tự trong danh sách gần đây): ");
+    if (string.IsNullOrWhiteSpace(idInput)) return;
+
+    var orderId = ResolveOrderId(idInput, recentOrders);
+    var resp = await http.DeleteAsync($"orders/{Uri.EscapeDataString(orderId)}", shutdownCts.Token);
+    var body = await resp.Content.ReadAsStringAsync(shutdownCts.Token);
+    WriteColored($"Kết quả ({(int)resp.StatusCode}): {body}", resp.IsSuccessStatusCode ? ConsoleColor.Green : ConsoleColor.Yellow);
+}
+
+async Task LoginInteractiveAsync(bool allowSkip)
+{
+    WriteColored("\n--- ĐĂNG NHẬP TÀI KHOẢN (JWT) ---", ConsoleColor.Cyan);
+    WriteLineSafe("  [1] Admin mặc định (admin / Admin@123)");
+    WriteLineSafe("  [2] Customer mặc định (customer / Customer@123)");
+    WriteLineSafe("  [3] Nhập tài khoản thủ công");
+    WriteLineSafe("  [4] Đăng ký tài khoản mới");
+    WriteLineSafe(allowSkip ? "  [0] Bỏ qua (đăng nhập sau)" : "  [0] Hủy / Quay lại menu");
+
+    var choice = ReadInput("Chọn (mặc định 1): ");
+    if (string.IsNullOrWhiteSpace(choice)) choice = "1";
+    if (choice == "0") return;
+
+    if (choice is not ("1" or "2" or "3" or "4"))
+    {
+        WriteColored("Lựa chọn không hợp lệ. Vui lòng chọn từ 0 đến 4.", ConsoleColor.Yellow);
+        return;
+    }
+
+    try
+    {
+        HttpResponseMessage resp;
+        if (choice == "4")
+        {
+            var username = ReadInput("Username: ") ?? "";
+            var email = ReadInput("Email: ") ?? "";
+            var fullName = ReadInput("Họ tên: ") ?? "";
+            var password = ReadInput("Mật khẩu (>=6 ký tự): ") ?? "";
+            resp = await http.PostAsJsonAsync("auth/register", new RegisterRequest(username, email, fullName, password), shutdownCts.Token);
+        }
+        else
+        {
+            var (user, pass) = choice switch
+            {
+                "1" => ("admin", "Admin@123"),
+                "2" => ("customer", "Customer@123"),
+                "3" => (ReadInput("Username hoặc Email: ") ?? "", ReadInput("Mật khẩu: ") ?? ""),
+                _ => throw new InvalidOperationException($"Unexpected choice: {choice}")
+            };
+            resp = await http.PostAsJsonAsync("auth/login", new LoginRequest(user, pass), shutdownCts.Token);
+        }
+
+        if (!resp.IsSuccessStatusCode)
+        {
+            WriteColored($"Xác thực thất bại ({(int)resp.StatusCode}): {await resp.Content.ReadAsStringAsync(shutdownCts.Token)}", ConsoleColor.Red);
+            return;
+        }
+
+        var auth = await resp.Content.ReadFromJsonAsync<AuthResponse>(cancellationToken: shutdownCts.Token);
+        if (auth is not null)
+        {
+            currentSession = auth;
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", auth.Token);
+            WriteColored($"Đăng nhập thành công: {auth.User.FullName} (@{auth.User.Username}, Role: {auth.User.Role})", ConsoleColor.Green);
+        }
+    }
+    catch (Exception ex)
+    {
+        WriteColored($"Chưa thể xác thực với Order API ({ex.Message}). Bạn có thể chọn mục 11 để đăng nhập lại.", ConsoleColor.Yellow);
     }
 }
 

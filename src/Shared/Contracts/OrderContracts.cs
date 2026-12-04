@@ -19,6 +19,39 @@ public record BatchCreateOrderRequest(
     [Required, MinLength(1), MaxLength(50)] List<CreateOrderRequest> Orders
 );
 
+public record UpdateOrderRequest(
+    [Required, StringLength(150, MinimumLength = 1)] string CustomerName,
+    [EmailAddress] string? CustomerEmail,
+    [Required, MinLength(1)] List<CreateOrderItemRequest> Items
+);
+
+public record RegisterRequest(
+    [Required, StringLength(64, MinimumLength = 3)] string Username,
+    [Required, EmailAddress, StringLength(200)] string Email,
+    [Required, StringLength(150, MinimumLength = 1)] string FullName,
+    [Required, StringLength(100, MinimumLength = 6)] string Password
+);
+
+public record LoginRequest(
+    [Required] string UsernameOrEmail,
+    [Required] string Password
+);
+
+public record UserProfileResponse(
+    Guid Id,
+    string Username,
+    string Email,
+    string FullName,
+    string Role,
+    DateTime CreatedAt
+);
+
+public record AuthResponse(
+    string Token,
+    DateTime ExpiresAt,
+    UserProfileResponse User
+);
+
 public record OrderItemResponse(
     Guid Id,
     string ProductName,
@@ -49,7 +82,8 @@ public record OrderResponse(
     string? CorrelationId = null,
     string? ProcessedByWorker = null,
     long? ProcessingDurationMs = null,
-    List<OrderStatusHistoryResponse>? StatusHistory = null
+    List<OrderStatusHistoryResponse>? StatusHistory = null,
+    Guid? UserId = null
 )
 {
     public string? FailureReason =>
@@ -146,7 +180,8 @@ public static class OrderMappingExtensions
                 Note: h.Note,
                 Actor: h.Actor,
                 OccurredAt: h.OccurredAt))
-            .ToList()
+            .ToList(),
+        UserId: order.UserId
     );
 
     public static ProductResponse ToResponse(this Product product) => new(
@@ -156,5 +191,14 @@ public static class OrderMappingExtensions
         UnitPrice: product.UnitPrice,
         StockQuantity: product.StockQuantity,
         UpdatedAt: product.UpdatedAt
+    );
+
+    public static UserProfileResponse ToResponse(this User user) => new(
+        Id: user.Id,
+        Username: user.Username,
+        Email: user.Email,
+        FullName: user.FullName,
+        Role: user.Role,
+        CreatedAt: user.CreatedAt
     );
 }

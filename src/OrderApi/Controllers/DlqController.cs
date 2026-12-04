@@ -1,10 +1,13 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using OrderApi.Messaging;
 using Shared.Contracts;
+using Shared.Entities;
 
 namespace OrderApi.Controllers;
 
 [ApiController]
+[Authorize(Roles = UserRoles.Admin)]
 [Route("dlq")]
 public class DlqController : ControllerBase
 {

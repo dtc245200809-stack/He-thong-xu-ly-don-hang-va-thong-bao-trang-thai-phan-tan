@@ -21,9 +21,11 @@ public class Order
     public string? CorrelationId { get; set; }
     public string? ProcessedByWorker { get; set; }
     public long? ProcessingDurationMs { get; set; }
+    public Guid? UserId { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
+    public User? User { get; set; }
     public List<OrderItem> Items { get; set; } = new();
     public List<OrderStatusHistory> StatusHistory { get; set; } = new();
 }

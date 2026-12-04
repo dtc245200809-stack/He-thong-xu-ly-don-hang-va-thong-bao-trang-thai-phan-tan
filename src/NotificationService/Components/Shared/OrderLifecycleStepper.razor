@@ -1,0 +1,138 @@
+<div class="stepper @(Compact ? "stepper-compact" : "")" role="list" aria-label="Tiến trình trạng thái đơn hàng">
+    <div class="stepper-step @Step1Class" role="listitem">
+        <div class="stepper-node">
+            @if (Step1Done)
+            {
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+            }
+            else
+            {
+                <span>1</span>
+            }
+        </div>
+        <div class="stepper-body">
+            <div class="stepper-title">Pending</div>
+            <div class="stepper-sub" title="Order API → RabbitMQ">Order API → RabbitMQ</div>
+        </div>
+    </div>
+
+    <div class="stepper-connector @Connector1Class" aria-hidden="true"></div>
+
+    <div class="stepper-step @Step2Class" role="listitem">
+        <div class="stepper-node">
+            @if (Step2Done)
+            {
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+            }
+            else if (IsProcessing)
+            {
+                <span class="pulse-ring"></span>
+            }
+            else
+            {
+                <span>2</span>
+            }
+        </div>
+        <div class="stepper-body">
+            <div class="stepper-title">Processing</div>
+            <div class="stepper-sub" title="@(string.IsNullOrWhiteSpace(WorkerId) ? "Order Worker bất đồng bộ" : $"{WorkerId}{(DurationMs.HasValue ? $" · {DurationMs}ms" : "")}")">
+                @if (!string.IsNullOrWhiteSpace(WorkerId))
+                {
+                    <span class="mono">@WorkerId</span>@(DurationMs.HasValue ? $" · {DurationMs}ms" : "")
+                }
+                else
+                {
+                    <span>Order Worker bất đồng bộ</span>
+                }
+            </div>
+        </div>
+    </div>
+
+    <div class="stepper-connector @Connector2Class" aria-hidden="true"></div>
+
+    <div class="stepper-step @Step3Class" role="listitem">
+        <div class="stepper-node">
+            @if (IsCompleted)
+            {
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+            }
+            else if (IsFailed)
+            {
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            }
+            else if (IsCancelled)
+            {
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            }
+            else
+            {
+                <span>3</span>
+            }
+        </div>
+        <div class="stepper-body">
+            <div class="stepper-title">@TerminalTitle</div>
+            <div class="stepper-sub" title="@(Note ?? TerminalSubtitle)">@TerminalSubtitle</div>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter] public string Status { get; set; } = "Pending";
+    [Parameter] public string? WorkerId { get; set; }
+    [Parameter] public long? DurationMs { get; set; }
+    [Parameter] public string? Note { get; set; }
+    [Parameter] public bool Compact { get; set; }
+
+    private bool IsPending => string.Equals(Status, "Pending", StringComparison.OrdinalIgnoreCase);
+    private bool IsProcessing => string.Equals(Status, "Processing", StringComparison.OrdinalIgnoreCase);
+    private bool IsCompleted => string.Equals(Status, "Completed", StringComparison.OrdinalIgnoreCase);
+    private bool IsFailed => string.Equals(Status, "Failed", StringComparison.OrdinalIgnoreCase);
+    private bool IsCancelled => string.Equals(Status, "Cancelled", StringComparison.OrdinalIgnoreCase);
+
+    private bool Step1Done => IsProcessing || IsCompleted || IsFailed || IsCancelled;
+    private bool Step2Done => IsCompleted || IsFailed;
+
+    private string Step1Class => Step1Done ? "is-done" : IsPending ? "is-active-amber" : "";
+
+    private string Connector1Class => Step1Done ? (IsCancelled ? "is-muted" : "is-filled") : "";
+
+    private string Step2Class => Step2Done
+        ? "is-done"
+        : IsProcessing
+            ? "is-active-sky"
+            : IsCancelled
+                ? "is-muted"
+                : "";
+
+    private string Connector2Class => IsCompleted
+        ? "is-filled-green"
+        : IsFailed
+            ? "is-filled-red"
+            : IsCancelled
+                ? "is-muted"
+                : "";
+
+    private string Step3Class => IsCompleted
+        ? "is-done-green"
+        : IsFailed
+            ? "is-failed"
+            : IsCancelled
+                ? "is-cancelled"
+                : "";
+
+    private string TerminalTitle => IsCompleted
+        ? "Completed"
+        : IsFailed
+            ? "Failed"
+            : IsCancelled
+                ? "Cancelled"
+                : "Completed / Failed";
+
+    private string TerminalSubtitle => IsCompleted
+        ? "Hoàn tất · Đã báo SignalR"
+        : IsFailed
+            ? "Thất bại · Đã báo SignalR"
+            : IsCancelled
+                ? "Đã hủy trước khi xử lý"
+                : "Chờ kết quả qua SignalR";
+}

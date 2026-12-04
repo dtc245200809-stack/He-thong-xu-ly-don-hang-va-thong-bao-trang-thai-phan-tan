@@ -1,0 +1,171 @@
+@if (Order is not null)
+{
+    <div id="detailCard" class="card detail-card">
+        <div class="card-header">
+            <div class="detail-title-group">
+                <h2>
+                    Chi tiết đơn hàng
+                    <span class="mono detail-id-chip">#@OrderUiHelpers.ShortId(Order.Id)</span>
+                </h2>
+                <span class="badge badge-@Order.Status">@OrderUiHelpers.GetStatusLabel(Order.Status)</span>
+            </div>
+            <div class="detail-actions">
+                <button id="btnToggleSubDetail" type="button" class="@(IsSubscribed ? "primary sm" : "secondary sm")" @onclick="() => OnToggleSubscribe.InvokeAsync(Order.Id)">
+                    @(IsSubscribed ? "Đang theo dõi SignalR" : "Theo dõi SignalR Group")
+                </button>
+                <button type="button" class="ghost sm" @onclick="() => OnRefresh.InvokeAsync(Order.Id)">Làm mới</button>
+                <button type="button" class="ghost sm" @onclick="ToggleRawJson">@(_showRawJson ? "Ẩn JSON" : "JSON (GET /orders/{id})")</button>
+                <button type="button" class="ghost sm" @onclick="() => OnClose.InvokeAsync()">Đóng</button>
+            </div>
+        </div>
+
+        <div class="detail-stepper-wrap">
+            <OrderLifecycleStepper
+                Status="@Order.Status"
+                WorkerId="@Order.ProcessedByWorker"
+                DurationMs="@Order.ProcessingDurationMs"
+                Note="@(Order.FailureReason ?? Order.StatusNote)" />
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(Order.FailureReason))
+        {
+            <div class="alert show err" style="margin-top:0; margin-bottom:14px;">
+                <strong>Lý do thất bại:</strong> @Order.FailureReason
+            </div>
+        }
+        else if (!string.IsNullOrWhiteSpace(Order.StatusNote))
+        {
+            <div class="detail-note-banner">
+                <span class="detail-field-label" style="margin-bottom:0;">Ghi chú xử lý:</span>
+                <span>@Order.StatusNote</span>
+            </div>
+        }
+
+        <div class="detail-meta">
+            <div class="detail-meta-item">
+                <div class="detail-field-label">Mã đơn hàng (UUID)</div>
+                <div class="detail-field-val mono" style="font-size:0.78rem;">@Order.Id</div>
+            </div>
+            <div class="detail-meta-item">
+                <div class="detail-field-label">Khách hàng</div>
+                <div class="detail-field-val">@Order.CustomerName</div>
+                <div class="muted" style="font-size:0.76rem;">@(string.IsNullOrWhiteSpace(Order.CustomerEmail) ? "Không có email" : Order.CustomerEmail)</div>
+            </div>
+            <div class="detail-meta-item">
+                <div class="detail-field-label">Tổng giá trị đơn</div>
+                <div class="detail-field-val" style="color: var(--completed); font-size:0.98rem;">@OrderUiHelpers.FormatCurrency(Order.TotalAmount)</div>
+            </div>
+            <div class="detail-meta-item">
+                <div class="detail-field-label">Worker &amp; Độ trễ</div>
+                <div class="detail-field-val mono" style="font-size:0.81rem;">
+                    @(string.IsNullOrWhiteSpace(Order.ProcessedByWorker) ? "Chưa nhận" : Order.ProcessedByWorker)@(Order.ProcessingDurationMs.HasValue ? $" ({Order.ProcessingDurationMs} ms)" : "")
+                </div>
+            </div>
+            <div class="detail-meta-item">
+                <div class="detail-field-label">Correlation ID (Trace)</div>
+                <div class="detail-field-val mono" style="font-size:0.79rem;">@(string.IsNullOrWhiteSpace(Order.CorrelationId) ? "—" : Order.CorrelationId)</div>
+            </div>
+            <div class="detail-meta-item">
+                <div class="detail-field-label">Thời điểm tạo đơn</div>
+                <div class="detail-field-val">@OrderUiHelpers.FormatDateTime(Order.CreatedAt)</div>
+            </div>
+            <div class="detail-meta-item">
+                <div class="detail-field-label">Cập nhật gần nhất</div>
+                <div class="detail-field-val">@OrderUiHelpers.FormatDateTime(Order.UpdatedAt)</div>
+            </div>
+            <div class="detail-meta-item">
+                <div class="detail-field-label">Số mặt hàng</div>
+                <div class="detail-field-val">@Order.Items.Count sản phẩm (@Order.Items.Sum(i => i.Quantity) SL)</div>
+            </div>
+        </div>
+
+        <div class="detail-split">
+            <div>
+                <div class="section-mini-title">Danh sách sản phẩm</div>
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th style="width:36px;">#</th>
+                                <th>Tên sản phẩm</th>
+                                <th style="text-align:center; width:56px;">SL</th>
+                                <th style="text-align:right;">Đơn giá</th>
+                                <th style="text-align:right;">Thành tiền</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @for (var idx = 0; idx < Order.Items.Count; idx++)
+                            {
+                                var item = Order.Items[idx];
+                                <tr>
+                                    <td class="muted">@(idx + 1)</td>
+                                    <td><strong>@item.ProductName</strong></td>
+                                    <td style="text-align:center;"><span class="qty-pill">×@item.Quantity</span></td>
+                                    <td style="text-align:right; white-space:nowrap;">@OrderUiHelpers.FormatCurrency(item.UnitPrice)</td>
+                                    <td style="text-align:right; white-space:nowrap;"><strong>@OrderUiHelpers.FormatCurrency(item.Subtotal)</strong></td>
+                                </tr>
+                            }
+                        </tbody>
+                        <tfoot>
+                            <tr class="table-total-row">
+                                <td colspan="4" style="text-align:right;">Tổng cộng</td>
+                                <td style="text-align:right; white-space:nowrap; color:var(--completed);">@OrderUiHelpers.FormatCurrency(Order.TotalAmount)</td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+            </div>
+
+            <div>
+                <div class="section-mini-title">Lịch sử chuyển trạng thái (Timeline)</div>
+                <div class="timeline">
+                    @if (Order.StatusHistory is null || Order.StatusHistory.Count == 0)
+                    {
+                        <div class="muted" style="font-size:0.83rem;">Chưa có lịch sử chuyển trạng thái chi tiết.</div>
+                    }
+                    else
+                    {
+                        @foreach (var h in Order.StatusHistory)
+                        {
+                            <div class="timeline-item timeline-@h.NewStatus">
+                                <div class="timeline-head">
+                                    <div class="timeline-badges">
+                                        <span class="badge badge-@h.PreviousStatus">@h.PreviousStatus</span>
+                                        <span class="muted">→</span>
+                                        <span class="badge badge-@h.NewStatus">@h.NewStatus</span>
+                                    </div>
+                                    <span class="muted" style="font-size:0.75rem;">@OrderUiHelpers.FormatTime(h.OccurredAt)</span>
+                                </div>
+                                <div class="timeline-note">@h.Note</div>
+                                <div class="timeline-foot">
+                                    @if (!string.IsNullOrWhiteSpace(h.Actor))
+                                    {
+                                        <span class="mono">@h.Actor</span>
+                                    }
+                                    <span>@OrderUiHelpers.FormatDateTime(h.OccurredAt)</span>
+                                </div>
+                            </div>
+                        }
+                    }
+                </div>
+            </div>
+        </div>
+
+        @if (_showRawJson)
+        {
+            <pre>@OrderUiHelpers.ToPrettyJson(Order)</pre>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public OrderResponse? Order { get; set; }
+    [Parameter] public bool IsSubscribed { get; set; }
+    [Parameter] public EventCallback<Guid> OnToggleSubscribe { get; set; }
+    [Parameter] public EventCallback<Guid> OnRefresh { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private bool _showRawJson;
+
+    private void ToggleRawJson() => _showRawJson = !_showRawJson;
+}

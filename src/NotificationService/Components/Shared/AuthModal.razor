@@ -1,0 +1,220 @@
+@inject OrderApiGateway Api
+@inject DashboardSessionState Session
+
+@if (IsOpen)
+{
+    <div class="modal-backdrop open" @onclick="HandleBackdropClick">
+        <div class="modal-panel" @onclick:stopPropagation="true">
+            <div class="card-header">
+                <div class="modal-header-group">
+                    <div class="modal-icon modal-icon-primary" aria-hidden="true">
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                    </div>
+                    <div>
+                        <h2>@(_activeTab == "login" ? "Đăng nhập hệ thống" : "Đăng ký tài khoản mới")</h2>
+                        <div class="modal-subtitle">Xác thực JWT &amp; phân quyền Admin / Customer</div>
+                    </div>
+                </div>
+                <button type="button" class="ghost sm icon-btn" aria-label="Đóng" @onclick="Close">✕</button>
+            </div>
+
+            <div class="tab-row pill-tabs" role="tablist" aria-label="Chế độ xác thực">
+                <button type="button" class="tab-pill @(_activeTab == "login" ? "active" : "")" @onclick='() => SwitchTab("login")'>Đăng nhập</button>
+                <button type="button" class="tab-pill @(_activeTab == "register" ? "active" : "")" @onclick='() => SwitchTab("register")'>Đăng ký tài khoản</button>
+            </div>
+
+            @if (_activeTab == "login")
+            {
+                <div>
+                    <div style="margin-bottom:11px;">
+                        <label for="loginIdentifier">Tên đăng nhập hoặc Email</label>
+                        <input id="loginIdentifier" @bind="_loginIdentifier" placeholder="admin hoặc customer" />
+                    </div>
+                    <div style="margin-bottom:14px;">
+                        <label for="loginPassword">Mật khẩu</label>
+                        <input id="loginPassword" type="password" @bind="_loginPassword" placeholder="Nhập mật khẩu" />
+                    </div>
+
+                    <div class="demo-login-box">
+                        <div class="demo-login-label">Đăng nhập nhanh 1 chạm (Tài khoản mẫu)</div>
+                        <div class="demo-login-actions">
+                            <button type="button" class="secondary sm" disabled="@_isSubmitting" @onclick='() => QuickDemoLoginAsync("admin", "Admin@123")'>
+                                Demo Admin
+                            </button>
+                            <button type="button" class="ghost sm" disabled="@_isSubmitting" @onclick='() => QuickDemoLoginAsync("customer", "Customer@123")'>
+                                Demo Customer
+                            </button>
+                        </div>
+                        <div class="demo-login-hint muted">
+                            <span class="mono">admin / Admin@123</span> (Toàn quyền) · <span class="mono">customer / Customer@123</span> (Đơn cá nhân)
+                        </div>
+                    </div>
+
+                    <div class="modal-footer">
+                        <button type="button" class="ghost" @onclick="Close">Đóng</button>
+                        <button type="button" class="primary" disabled="@_isSubmitting" @onclick="SubmitLoginAsync">
+                            @(_isSubmitting ? "Đang xử lý..." : "Đăng nhập")
+                        </button>
+                    </div>
+                </div>
+            }
+            else
+            {
+                <div>
+                    <div class="form-grid-2">
+                        <div>
+                            <label for="regUsername">Tên đăng nhập *</label>
+                            <input id="regUsername" @bind="_regUsername" placeholder="vd: nguyenvana" />
+                        </div>
+                        <div>
+                            <label for="regEmail">Email *</label>
+                            <input id="regEmail" @bind="_regEmail" placeholder="vd: a@example.com" />
+                        </div>
+                    </div>
+                    <div class="form-grid-2">
+                        <div>
+                            <label for="regFullName">Họ và tên *</label>
+                            <input id="regFullName" @bind="_regFullName" placeholder="Nguyễn Văn A" />
+                        </div>
+                        <div>
+                            <label for="regPassword">Mật khẩu (tối thiểu 6 ký tự) *</label>
+                            <input id="regPassword" type="password" @bind="_regPassword" placeholder="••••••" />
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="ghost" @onclick="Close">Đóng</button>
+                        <button type="button" class="success" disabled="@_isSubmitting" @onclick="SubmitRegisterAsync">
+                            @(_isSubmitting ? "Đang xử lý..." : "Đăng ký & Đăng nhập")
+                        </button>
+                    </div>
+                </div>
+            }
+
+            @if (!string.IsNullOrWhiteSpace(_message))
+            {
+                <div class="alert show @(_isError ? "err" : "ok")">@_message</div>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public string InitialTab { get; set; } = "login";
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<string> OnAuthenticated { get; set; }
+
+    private string _activeTab = "login";
+    private string _loginIdentifier = string.Empty;
+    private string _loginPassword = string.Empty;
+    private string _regUsername = string.Empty;
+    private string _regEmail = string.Empty;
+    private string _regFullName = string.Empty;
+    private string _regPassword = string.Empty;
+    private string? _message;
+    private bool _isError;
+    private bool _isSubmitting;
+    private bool _wasOpen;
+
+    protected override void OnParametersSet()
+    {
+        if (IsOpen && !_wasOpen)
+        {
+            _activeTab = InitialTab == "register" ? "register" : "login";
+            _message = null;
+            _isError = false;
+        }
+        _wasOpen = IsOpen;
+    }
+
+    private void SwitchTab(string tab)
+    {
+        _activeTab = tab;
+        _message = null;
+        _isError = false;
+    }
+
+    private async Task Close()
+    {
+        _message = null;
+        await OnClose.InvokeAsync();
+    }
+
+    private Task HandleBackdropClick() => Close();
+
+    private async Task QuickDemoLoginAsync(string username, string password)
+    {
+        _activeTab = "login";
+        _loginIdentifier = username;
+        _loginPassword = password;
+        await SubmitLoginAsync();
+    }
+
+    private async Task SubmitLoginAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_loginIdentifier) || string.IsNullOrEmpty(_loginPassword))
+        {
+            _isError = true;
+            _message = "Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.";
+            return;
+        }
+
+        _isSubmitting = true;
+        _message = null;
+        try
+        {
+            var result = await Api.LoginAsync(new LoginRequest(_loginIdentifier.Trim(), _loginPassword));
+            if (!result.Success || result.Data is null)
+            {
+                _isError = true;
+                _message = $"Đăng nhập thất bại: {result.ErrorMessage ?? $"HTTP {result.StatusCode}"}";
+                return;
+            }
+
+            Session.SetSession(result.Data);
+            await OnAuthenticated.InvokeAsync($"Đã đăng nhập tài khoản {result.Data.User.Username} ({result.Data.User.Role}).");
+        }
+        finally
+        {
+            _isSubmitting = false;
+        }
+    }
+
+    private async Task SubmitRegisterAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_regUsername) ||
+            string.IsNullOrWhiteSpace(_regEmail) ||
+            string.IsNullOrWhiteSpace(_regFullName) ||
+            _regPassword.Length < 6)
+        {
+            _isError = true;
+            _message = "Vui lòng nhập đủ thông tin và mật khẩu tối thiểu 6 ký tự.";
+            return;
+        }
+
+        _isSubmitting = true;
+        _message = null;
+        try
+        {
+            var result = await Api.RegisterAsync(new RegisterRequest(
+                _regUsername.Trim(),
+                _regEmail.Trim(),
+                _regFullName.Trim(),
+                _regPassword));
+
+            if (!result.Success || result.Data is null)
+            {
+                _isError = true;
+                _message = $"Đăng ký thất bại: {result.ErrorMessage ?? $"HTTP {result.StatusCode}"}";
+                return;
+            }
+
+            Session.SetSession(result.Data);
+            await OnAuthenticated.InvokeAsync($"Đăng ký và đăng nhập thành công tài khoản {result.Data.User.Username} (Customer).");
+        }
+        finally
+        {
+            _isSubmitting = false;
+        }
+    }
+}

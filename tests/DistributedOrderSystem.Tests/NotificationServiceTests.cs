@@ -95,12 +95,14 @@ public class NotificationServiceTests
             Assert.Equal("/hubs/orders", configDoc.RootElement.GetProperty("hubPath").GetString());
         }
 
-        // / serves static dashboard
+        // / serves Blazor InteractiveServer dashboard
         var dashboardResponse = await client.GetAsync("/");
         Assert.Equal(HttpStatusCode.OK, dashboardResponse.StatusCode);
         var html = await dashboardResponse.Content.ReadAsStringAsync();
         Assert.Contains("<!DOCTYPE html>", html, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("OrderStatusChanged", html, StringComparison.Ordinal);
+        Assert.Contains("_framework/blazor.web.js", html, StringComparison.Ordinal);
+        Assert.Contains("css/app.css", html, StringComparison.Ordinal);
+        Assert.Contains("Hệ thống Xử lý Đơn hàng Phân tán", html, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -2,11 +2,13 @@ using System.Text;
 using Microsoft.EntityFrameworkCore;
 using OrderWorker;
 using Shared.Data;
+using Shared.Logging;
 using Shared.Messaging;
 
 ConfigureUtf8Console();
 
 var builder = Host.CreateApplicationBuilder(args);
+builder.Logging.AddDailyFileLogger("OrderWorker");
 
 var connectionString = builder.Configuration.GetConnectionString("OrderDb")
     ?? throw new InvalidOperationException("ConnectionStrings:OrderDb is not configured.");

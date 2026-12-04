@@ -1,14 +1,19 @@
 using System.Text;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.OpenApi;
 using OrderApi.Messaging;
+using OrderApi.Security;
 using Shared.Data;
+using Shared.Logging;
 using Shared.Messaging;
 
 ConfigureUtf8Console();
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Logging.AddDailyFileLogger("OrderApi");
 
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
@@ -18,7 +23,20 @@ builder.Services.AddSwaggerGen(options =>
     {
         Title = "Order API",
         Version = "v1",
-        Description = "Distributed Order Processing System - Order API"
+        Description = "Distributed Order Processing System - Order API (JWT Auth + RBAC)"
+    });
+    options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+    {
+        Name = "Authorization",
+        Type = SecuritySchemeType.Http,
+        Scheme = "bearer",
+        BearerFormat = "JWT",
+        In = ParameterLocation.Header,
+        Description = "Nhập JWT token nhận từ POST /auth/login"
+    });
+    options.AddSecurityRequirement(doc => new OpenApiSecurityRequirement
+    {
+        [new OpenApiSecuritySchemeReference("Bearer", doc)] = []
     });
 });
 
@@ -61,6 +79,15 @@ builder.Services.AddDbContext<OrderDbContext>(options =>
 
 builder.Services.Configure<RabbitMqOptions>(
     builder.Configuration.GetSection(RabbitMqOptions.SectionName));
+builder.Services.Configure<JwtOptions>(
+    builder.Configuration.GetSection(JwtOptions.SectionName));
+
+builder.Services.AddSingleton<IJwtTokenService, JwtTokenService>();
+builder.Services.AddAuthentication(JwtAuthenticationHandler.SchemeName)
+    .AddScheme<AuthenticationSchemeOptions, JwtAuthenticationHandler>(
+        JwtAuthenticationHandler.SchemeName,
+        _ => { });
+builder.Services.AddAuthorization();
 
 builder.Services.AddSingleton<IOrderMessagePublisher, OrderMessagePublisher>();
 builder.Services.AddSingleton<IDeadLetterService, DeadLetterService>();
@@ -98,20 +125,22 @@ app.UseSwagger();
 app.UseSwaggerUI();
 
 app.UseCors();
-app.UseRateLimiter();
 
 app.Use(async (context, next) =>
 {
-    var correlationId = context.Request.Headers["X-Correlation-ID"].FirstOrDefault();
-    if (string.IsNullOrWhiteSpace(correlationId))
-    {
-        correlationId = Guid.NewGuid().ToString("N")[..12];
-        context.Request.Headers["X-Correlation-ID"] = correlationId;
-    }
+    var incoming = context.Request.Headers["X-Correlation-ID"].FirstOrDefault()?.Trim();
+    var correlationId = string.IsNullOrWhiteSpace(incoming)
+        ? Guid.NewGuid().ToString("N")[..12]
+        : (incoming.Length > 128 ? incoming[..128] : incoming);
 
+    context.Request.Headers["X-Correlation-ID"] = correlationId;
     context.Response.Headers["X-Correlation-ID"] = correlationId;
     await next();
 });
+
+app.UseRateLimiter();
+app.UseAuthentication();
+app.UseAuthorization();
 
 app.MapGet("/health", async (OrderDbContext db, CancellationToken cancellationToken) =>
 {

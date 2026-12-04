@@ -52,6 +52,7 @@ public class OrderProcessor : IOrderProcessor
         var order = await _db.Orders
             .Include(o => o.Items)
             .Include(o => o.StatusHistory)
+            .AsSplitQuery()
             .FirstOrDefaultAsync(o => o.Id == message.OrderId, cancellationToken);
 
         if (order is null)
@@ -70,12 +71,11 @@ public class OrderProcessor : IOrderProcessor
             return true;
         }
 
-        if (string.IsNullOrWhiteSpace(order.CorrelationId) && !string.IsNullOrWhiteSpace(message.CorrelationId))
-        {
-            order.CorrelationId = message.CorrelationId;
-        }
-
-        order.ProcessedByWorker = workerId;
+        var effectiveCorrelationId = !string.IsNullOrWhiteSpace(order.CorrelationId)
+            ? order.CorrelationId
+            : string.IsNullOrWhiteSpace(message.CorrelationId)
+                ? null
+                : message.CorrelationId;
 
         if (order.Status == OrderStatus.Pending)
         {
@@ -90,6 +90,7 @@ public class OrderProcessor : IOrderProcessor
                      SET "Status" = {nameof(OrderStatus.Processing)},
                          "StatusNote" = {processingNote},
                          "ProcessedByWorker" = {workerId},
+                         "CorrelationId" = COALESCE(NULLIF("CorrelationId", ''), {effectiveCorrelationId}),
                          "UpdatedAt" = {claimTime}
                      WHERE "Id" = {order.Id} AND "Status" = {nameof(OrderStatus.Pending)}
                      """,
@@ -121,7 +122,7 @@ public class OrderProcessor : IOrderProcessor
                     .Include(o => o.Items)
                     .FirstAsync(o => o.Id == message.OrderId, cancellationToken);
 
-                _eventPublisher.PublishStatusChanged(new OrderStatusChangedEvent(
+                TryPublishStatusChanged(new OrderStatusChangedEvent(
                     EventId: Guid.NewGuid(),
                     OrderId: order.Id,
                     CustomerName: order.CustomerName,
@@ -132,10 +133,13 @@ public class OrderProcessor : IOrderProcessor
                     OccurredAt: claimTime,
                     CorrelationId: order.CorrelationId,
                     WorkerId: workerId,
-                    ProcessingDurationMs: null));
+                    ProcessingDurationMs: null), workerId);
             }
             else
             {
+                order.CorrelationId = effectiveCorrelationId;
+                order.ProcessedByWorker = workerId;
+
                 await TransitionOrderStatusAsync(
                     order,
                     OrderStatus.Processing,
@@ -160,19 +164,48 @@ public class OrderProcessor : IOrderProcessor
             await Task.Delay(_workerOptions.ProcessingDelayMs, cancellationToken);
         }
 
-        var (isSuccess, finalNote) = await EvaluateAndReserveInventoryAsync(order, cancellationToken);
+        var (isSuccess, finalNote, reservedItems) = await EvaluateAndReserveInventoryAsync(order, cancellationToken);
         var finalStatus = isSuccess ? OrderStatus.Completed : OrderStatus.Failed;
 
         stopwatch.Stop();
         order.ProcessingDurationMs = stopwatch.ElapsedMilliseconds;
 
-        await TransitionOrderStatusAsync(
-            order,
-            finalStatus,
-            finalNote,
-            workerId,
-            order.ProcessingDurationMs,
-            cancellationToken);
+        try
+        {
+            await TransitionOrderStatusAsync(
+                order,
+                finalStatus,
+                finalNote,
+                workerId,
+                order.ProcessingDurationMs,
+                cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            if (reservedItems.Count > 0)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "[{WorkerId}] Failed to persist final status for order {OrderId}. Compensating {Count} reserved inventory items.",
+                    workerId,
+                    order.Id,
+                    reservedItems.Count);
+                try
+                {
+                    await CompensateStockAsync(reservedItems, CancellationToken.None);
+                }
+                catch (Exception compEx)
+                {
+                    _logger.LogError(
+                        compEx,
+                        "[{WorkerId}] Failed to compensate reserved inventory for order {OrderId} after persistence failure.",
+                        workerId,
+                        order.Id);
+                }
+            }
+
+            throw;
+        }
 
         _logger.LogInformation(
             "[{WorkerId}] Finished order {OrderId} with status {Status} in {ElapsedMs}ms",
@@ -240,7 +273,7 @@ public class OrderProcessor : IOrderProcessor
         return null;
     }
 
-    private async Task<(bool IsSuccess, string Note)> EvaluateAndReserveInventoryAsync(
+    private async Task<(bool IsSuccess, string Note, List<(Product Product, int Quantity)> ReservedItems)> EvaluateAndReserveInventoryAsync(
         Order order,
         CancellationToken cancellationToken)
     {
@@ -248,7 +281,7 @@ public class OrderProcessor : IOrderProcessor
         var basicError = ValidateBasicRules(order, catalogProducts);
         if (basicError is not null)
         {
-            return (false, basicError);
+            return (false, basicError, []);
         }
 
         // Check catalog inventory for matching products and reserve stock atomically (Saga step 1)
@@ -285,7 +318,7 @@ public class OrderProcessor : IOrderProcessor
                         .Where(p => p.Id == matched.Id)
                         .Select(p => p.StockQuantity)
                         .FirstOrDefaultAsync(cancellationToken);
-                    return (false, $"Insufficient catalog inventory for '{matched.Name}' (available {currentStock}, requested {item.Quantity}).");
+                    return (false, $"Insufficient catalog inventory for '{matched.Name}' (available {currentStock}, requested {item.Quantity}).", []);
                 }
 
                 reserved.Add((matched, item.Quantity));
@@ -295,7 +328,7 @@ public class OrderProcessor : IOrderProcessor
                 if (matched.StockQuantity < item.Quantity)
                 {
                     await CompensateStockAsync(reserved, cancellationToken);
-                    return (false, $"Insufficient catalog inventory for '{matched.Name}' (available {matched.StockQuantity}, requested {item.Quantity}).");
+                    return (false, $"Insufficient catalog inventory for '{matched.Name}' (available {matched.StockQuantity}, requested {item.Quantity}).", []);
                 }
 
                 matched.StockQuantity -= item.Quantity;
@@ -311,17 +344,17 @@ public class OrderProcessor : IOrderProcessor
             if (reserved.Count > 0)
             {
                 await CompensateStockAsync(reserved, cancellationToken);
-                return (false, "Payment authorization failed during simulated processing. Reserved inventory was compensated.");
+                return (false, "Payment authorization failed during simulated processing. Reserved inventory was compensated.", []);
             }
 
-            return (false, "Payment authorization failed during simulated processing.");
+            return (false, "Payment authorization failed during simulated processing.", []);
         }
 
         var note = reserved.Count > 0
             ? $"Order verified, inventory reserved ({reserved.Count} catalog SKU), paid, and completed successfully."
             : "Order verified, paid, and completed successfully.";
 
-        return (true, note);
+        return (true, note, reserved);
     }
 
     private async Task CompensateStockAsync(List<(Product Product, int Quantity)> reserved, CancellationToken cancellationToken)
@@ -396,7 +429,7 @@ public class OrderProcessor : IOrderProcessor
             WorkerId: workerId,
             ProcessingDurationMs: durationMs);
 
-        _eventPublisher.PublishStatusChanged(statusEvent);
+        TryPublishStatusChanged(statusEvent, workerId);
 
         _logger.LogInformation(
             "[{WorkerId}] Order {OrderId} transitioned: {Previous} -> {New}",
@@ -404,5 +437,23 @@ public class OrderProcessor : IOrderProcessor
             order.Id,
             previousStatus,
             newStatus);
+    }
+
+    private void TryPublishStatusChanged(OrderStatusChangedEvent statusEvent, string workerId)
+    {
+        try
+        {
+            _eventPublisher.PublishStatusChanged(statusEvent);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "[{WorkerId}] Failed to publish status change event ({Previous} -> {New}) for order {OrderId} after database commit.",
+                workerId,
+                statusEvent.PreviousStatus,
+                statusEvent.NewStatus,
+                statusEvent.OrderId);
+        }
     }
 }

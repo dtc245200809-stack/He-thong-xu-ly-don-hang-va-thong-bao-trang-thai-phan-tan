@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Shared.Entities;
+using Shared.Security;
 
 namespace Shared.Data;
 
@@ -15,6 +16,7 @@ public class OrderDbContext : DbContext
     public DbSet<OrderStatusHistory> OrderStatusHistories => Set<OrderStatusHistory>();
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
     public DbSet<Product> Products => Set<Product>();
+    public DbSet<User> Users => Set<User>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -64,6 +66,7 @@ public class OrderDbContext : DbContext
             entity.HasIndex(o => o.Status);
             entity.HasIndex(o => o.CustomerName);
             entity.HasIndex(o => o.CorrelationId);
+            entity.HasIndex(o => o.UserId);
             entity.HasIndex(o => o.IdempotencyKey).IsUnique();
         });
 
@@ -151,6 +154,40 @@ public class OrderDbContext : DbContext
             entity.HasIndex(p => p.Sku).IsUnique();
             entity.HasIndex(p => p.Name);
         });
+
+        modelBuilder.Entity<User>(entity =>
+        {
+            entity.ToTable("users");
+            entity.HasKey(u => u.Id);
+
+            entity.Property(u => u.Username)
+                .IsRequired()
+                .HasMaxLength(64);
+
+            entity.Property(u => u.Email)
+                .IsRequired()
+                .HasMaxLength(200);
+
+            entity.Property(u => u.FullName)
+                .IsRequired()
+                .HasMaxLength(150);
+
+            entity.Property(u => u.PasswordHash)
+                .IsRequired()
+                .HasMaxLength(256);
+
+            entity.Property(u => u.Role)
+                .IsRequired()
+                .HasMaxLength(32);
+
+            entity.HasMany(u => u.Orders)
+                .WithOne(o => o.User)
+                .HasForeignKey(o => o.UserId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasIndex(u => u.Username).IsUnique();
+            entity.HasIndex(u => u.Email).IsUnique();
+        });
     }
 
     public static Task EnsureCreatedWithRetryAsync(
@@ -179,6 +216,7 @@ public class OrderDbContext : DbContext
                 }
 
                 await SeedProductsIfEmptyAsync(db, cancellationToken);
+                await SeedUsersIfEmptyAsync(db, cancellationToken);
                 logger.LogInformation("Database schema verified.");
                 return;
             }
@@ -205,6 +243,19 @@ public class OrderDbContext : DbContext
     private static async Task ApplyPostgresSchemaUpgradesAsync(OrderDbContext db, CancellationToken cancellationToken)
     {
         const string sql = """
+            CREATE TABLE IF NOT EXISTS users (
+                "Id" uuid NOT NULL PRIMARY KEY,
+                "Username" character varying(64) NOT NULL UNIQUE,
+                "Email" character varying(200) NOT NULL UNIQUE,
+                "FullName" character varying(150) NOT NULL,
+                "PasswordHash" character varying(256) NOT NULL,
+                "Role" character varying(32) NOT NULL,
+                "CreatedAt" timestamp with time zone NOT NULL
+            );
+
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS "UserId" uuid REFERENCES users ("Id") ON DELETE SET NULL;
+            CREATE INDEX IF NOT EXISTS "IX_orders_UserId" ON orders ("UserId");
+
             ALTER TABLE orders ADD COLUMN IF NOT EXISTS "IdempotencyKey" character varying(128);
             ALTER TABLE orders ADD COLUMN IF NOT EXISTS "CorrelationId" character varying(128);
             ALTER TABLE orders ADD COLUMN IF NOT EXISTS "ProcessedByWorker" character varying(128);
@@ -316,6 +367,61 @@ public class OrderDbContext : DbContext
                 UpdatedAt = now
             });
 
-        await db.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException) when (db.Database.IsRelational())
+        {
+            db.ChangeTracker.Clear();
+            if (!await db.Products.AnyAsync(cancellationToken))
+            {
+                throw;
+            }
+        }
+    }
+
+    public static async Task SeedUsersIfEmptyAsync(OrderDbContext db, CancellationToken cancellationToken = default)
+    {
+        if (await db.Users.AnyAsync(cancellationToken))
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        db.Users.AddRange(
+            new User
+            {
+                Id = Guid.NewGuid(),
+                Username = "admin",
+                Email = "admin@ordersystem.local",
+                FullName = "Quản trị viên hệ thống",
+                PasswordHash = PasswordHasher.Hash("Admin@123"),
+                Role = UserRoles.Admin,
+                CreatedAt = now
+            },
+            new User
+            {
+                Id = Guid.NewGuid(),
+                Username = "customer",
+                Email = "customer@ordersystem.local",
+                FullName = "Khách hàng Demo",
+                PasswordHash = PasswordHasher.Hash("Customer@123"),
+                Role = UserRoles.Customer,
+                CreatedAt = now
+            });
+
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException) when (db.Database.IsRelational())
+        {
+            db.ChangeTracker.Clear();
+            if (!await db.Users.AnyAsync(cancellationToken))
+            {
+                throw;
+            }
+        }
     }
 }

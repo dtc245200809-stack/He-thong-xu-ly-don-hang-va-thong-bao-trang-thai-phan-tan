@@ -1,0 +1,2339 @@
+@page "/"
+@inject OrderApiGateway Api
+@inject DashboardSessionState Session
+@inject OrderStatusEventConsumer Consumer
+@implements IDisposable
+
+<div class="app-shell">
+    <aside class="sidebar">
+        <div>
+            <div class="sidebar-brand">
+                <div class="brand-mark" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
+                        <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
+                        <line x1="12" y1="22.08" x2="12" y2="12"/>
+                    </svg>
+                </div>
+                <div>
+                    <div class="sidebar-title">OrderFlow</div>
+                    <div class="sidebar-sub">Đề tài 01 · Phân tán</div>
+                </div>
+            </div>
+
+            <div class="nav-group-label">Vận hành đơn hàng</div>
+            <nav class="nav-list" aria-label="Điều hướng chính">
+                <button type="button" class="nav-item @(_activeSection == "orders" ? "active" : "")" @onclick='() => SelectSection("orders")'>
+                    <span class="nav-item-label">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+                        <span>Đơn hàng</span>
+                    </span>
+                    @if (_totalOrdersCount > 0)
+                    {
+                        <span class="nav-count">@_totalOrdersCount</span>
+                    }
+                </button>
+                <button type="button" class="nav-item @(_activeSection == "create" ? "active" : "")" @onclick='() => SelectSection("create")'>
+                    <span class="nav-item-label">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+                        <span>Tạo đơn hàng</span>
+                    </span>
+                </button>
+                <button type="button" class="nav-item @(_activeSection == "products" ? "active" : "")" @onclick='() => SelectSection("products")'>
+                    <span class="nav-item-label">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>
+                        <span>Kho sản phẩm</span>
+                    </span>
+                    @if (_products.Count > 0)
+                    {
+                        <span class="nav-count">@_products.Count</span>
+                    }
+                </button>
+            </nav>
+
+            <div class="nav-group-label nav-group-spaced">Hệ thống phân tán</div>
+            <nav class="nav-list" aria-label="Giám sát hệ thống">
+                <button type="button" class="nav-item @(_activeSection == "system" ? "active" : "")" @onclick='() => SelectSection("system")'>
+                    <span class="nav-item-label">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                        <span>Kiến trúc &amp; Giám sát</span>
+                    </span>
+                    @if (_eventCounter > 0)
+                    {
+                        <span class="nav-count nav-count-live">@_eventCounter</span>
+                    }
+                    else if (_dlqItems.Count > 0)
+                    {
+                        <span class="nav-count nav-count-warn">@_dlqItems.Count</span>
+                    }
+                </button>
+            </nav>
+        </div>
+
+        <div class="sidebar-footer">
+            <div class="sidebar-footer-title">Trạng thái dịch vụ</div>
+            <div class="status-line">
+                <span class="dot @GetApiDotClass()"></span>
+                <span>@_apiHealthText</span>
+            </div>
+            <div class="status-line">
+                <span class="dot @(Consumer.IsConnected ? "connected" : "warn")"></span>
+                <span>@(Consumer.IsConnected ? "RabbitMQ: Sẵn sàng" : "RabbitMQ: Đang chờ")</span>
+            </div>
+            <div class="status-line">
+                <span class="dot @(_isInteractive ? "connected" : "warn")"></span>
+                <span>@(_isInteractive ? "SignalR: Trực tuyến" : "SignalR: Đang kết nối")</span>
+            </div>
+            <div class="status-line">
+                <span class="dot @GetDbDotClass()"></span>
+                <span>PostgreSQL: @_dbHealthText</span>
+            </div>
+            <button type="button" class="sidebar-config-btn" @onclick="ToggleConfigDrawer">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <span>@(_showConfigDrawer ? "Ẩn cấu hình kết nối" : "Cấu hình kết nối")</span>
+            </button>
+        </div>
+    </aside>
+
+    <div class="main-area">
+        <header class="topbar">
+            <div class="topbar-heading">
+                <h1 class="topbar-title">@GetSectionTitle()</h1>
+                <div class="topbar-sub">@GetSectionSubtitle()</div>
+            </div>
+
+            <div class="topbar-right">
+                @if (Session.IsAuthenticated && Session.CurrentUser is not null)
+                {
+                    <div class="user-chip">
+                        <span class="user-avatar">@GetInitials(Session.CurrentUser.FullName, Session.CurrentUser.Username)</span>
+                        <span class="user-name">@Session.CurrentUser.FullName</span>
+                        <span class="role-badge role-@Session.CurrentUser.Role">@Session.CurrentUser.Role</span>
+                    </div>
+                    <button type="button" class="ghost sm" @onclick='() => OpenAuthModal("login")'>Đổi tài khoản</button>
+                    <button type="button" class="ghost sm" @onclick="LogoutAsync">Đăng xuất</button>
+                }
+                else
+                {
+                    <button type="button" class="ghost sm" @onclick='() => OpenAuthModal("login")'>Đăng nhập</button>
+                    <button type="button" class="secondary sm" disabled="@_isAuthBusy" @onclick='() => QuickLoginAsync("admin", "Admin@123")'>Demo Admin</button>
+                    <button type="button" class="ghost sm" disabled="@_isAuthBusy" @onclick='() => QuickLoginAsync("customer", "Customer@123")'>Demo Customer</button>
+                }
+
+                @if (_activeSection != "create")
+                {
+                    <button type="button" class="primary sm" @onclick='() => SelectSection("create")'>+ Tạo đơn mới</button>
+                }
+            </div>
+        </header>
+
+        <main class="workspace">
+            @if (_showConfigDrawer)
+            {
+                <div class="card compact-card">
+                    <div class="config-bar">
+                        <div>
+                            <label for="apiUrl">Order API Base URL</label>
+                            <input id="apiUrl" @bind="_configApiUrl" placeholder="http://localhost:5001" />
+                        </div>
+                        <div>
+                            <label for="hubUrl">Notification SignalR Hub URL</label>
+                            <input id="hubUrl" @bind="_configHubPath" placeholder="/hubs/orders" />
+                        </div>
+                        <div style="display: flex; gap: 8px;">
+                            <button type="button" class="primary" @onclick="ApplyConfigAndReconnectAsync">Áp dụng &amp; Kết nối lại</button>
+                            <button type="button" class="secondary" @onclick="ResetConfigAsync">Mặc định</button>
+                        </div>
+                    </div>
+                </div>
+            }
+
+            @if (_activeSection != "create" && !string.IsNullOrWhiteSpace(_createResultMessage))
+            {
+                <div class="alert show @(_createResultIsError ? "err" : "ok") toast-banner">
+                    <div>
+                        @if (_createdOrderIdForAlert.HasValue)
+                        {
+                            <span>Đã nhận đơn </span>
+                            <button type="button" class="link-btn mono" @onclick="() => ViewDetailAsync(_createdOrderIdForAlert.Value)">@_createdOrderIdForAlert.Value</button>
+                            @if (_createdOrderReplay)
+                            {
+                                <span class="tag-sub" style="margin-left:4px;">Idempotent Replay</span>
+                            }
+                            <span> @_createResultMessage</span>
+                        }
+                        else
+                        {
+                            @_createResultMessage
+                        }
+                    </div>
+                    <button type="button" class="action-pill" @onclick="ClearCreateResult">Đóng</button>
+                </div>
+            }
+
+            @if (_activeSection == "orders")
+            {
+                <section class="pipeline-card" aria-label="Luồng kiến trúc phân tán">
+                    <div class="pipeline-top">
+                        <div class="pipeline-heading">
+                            <span class="pipeline-tag">Kiến trúc Đề tài 01</span>
+                            <span class="pipeline-desc">Client → Order API → RabbitMQ → Order Worker → SignalR · PostgreSQL</span>
+                        </div>
+                        <button type="button" class="action-pill action-pill-primary" @onclick='() => SelectSection("system")'>
+                            Chi tiết kiến trúc &amp; Worker →
+                        </button>
+                    </div>
+
+                    <div class="pipeline-nodes">
+                        <div class="pipe-node @(IsPipelineStageActive("api") ? "is-highlight-amber" : "")">
+                            <div class="pipe-node-head">
+                                <span class="dot @GetApiDotClass()"></span>
+                                <span class="pipe-node-title">Order API</span>
+                                <span class="pipe-port">:5001</span>
+                            </div>
+                            <div class="pipe-node-meta">
+                                @(_apiHealthy == true ? "Sẵn sàng" : "Chưa kết nối")@(_metrics is not null ? $" · Outbox {_metrics.PendingOutboxCount}" : "")
+                            </div>
+                        </div>
+
+                        <div class="pipe-arrow" aria-hidden="true">→</div>
+
+                        <div class="pipe-node @(IsPipelineStageActive("queue") ? "is-highlight-amber" : "")">
+                            <div class="pipe-node-head">
+                                <span class="dot @(Consumer.IsConnected ? "connected" : "warn")"></span>
+                                <span class="pipe-node-title">RabbitMQ</span>
+                                <span class="pipe-port">Queue</span>
+                            </div>
+                            <div class="pipe-node-meta">
+                                @(Consumer.IsConnected ? "Đã kết nối" : "Đang chờ") · @(_metrics?.PendingCount ?? 0) chờ
+                            </div>
+                        </div>
+
+                        <div class="pipe-arrow" aria-hidden="true">→</div>
+
+                        <div class="pipe-node @(IsPipelineStageActive("worker") ? "is-highlight-sky" : "")">
+                            <div class="pipe-node-head">
+                                <span class="dot @((_metrics?.ProcessingCount ?? 0) > 0 ? "warn" : "connected")"></span>
+                                <span class="pipe-node-title">Order Worker</span>
+                                <span class="pipe-port">Async</span>
+                            </div>
+                            <div class="pipe-node-meta">
+                                @(_metrics?.ProcessingCount ?? 0) xử lý · @ActiveWorkerCount worker
+                            </div>
+                        </div>
+
+                        <div class="pipe-arrow" aria-hidden="true">→</div>
+
+                        <div class="pipe-node @(IsPipelineStageActive("signalr") ? "is-highlight-green" : "")">
+                            <div class="pipe-node-head">
+                                <span class="dot @(_isInteractive ? "connected" : "warn")"></span>
+                                <span class="pipe-node-title">Notification</span>
+                                <span class="pipe-port">SignalR</span>
+                            </div>
+                            <div class="pipe-node-meta">
+                                @(_isInteractive ? "Live" : "Đang nối") · @Consumer.MessagesBroadcasted sự kiện
+                            </div>
+                        </div>
+
+                        <div class="pipe-divider" aria-hidden="true"></div>
+
+                        <div class="pipe-node pipe-node-db">
+                            <div class="pipe-node-head">
+                                <span class="dot @GetDbDotClass()"></span>
+                                <span class="pipe-node-title">PostgreSQL</span>
+                                <span class="pipe-port">DB</span>
+                            </div>
+                            <div class="pipe-node-meta">
+                                @_dbHealthText · @(_metrics?.TotalOrders ?? _totalOrdersCount) đơn
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <div class="summary-strip">
+                    <div class="summary-cell kpi-blue">
+                        <div class="summary-main">
+                            <div class="summary-label">Tổng đơn hàng</div>
+                            <div class="summary-value">@(_metrics?.TotalOrders ?? 0)</div>
+                            <div class="mini-stacked-bar" aria-hidden="true">
+                                <span class="seg-completed" style="width: @GetDistributionPercent(_metrics?.CompletedCount ?? 0)%"></span>
+                                <span class="seg-processing" style="width: @GetDistributionPercent(_metrics?.ProcessingCount ?? 0)%"></span>
+                                <span class="seg-pending" style="width: @GetDistributionPercent(_metrics?.PendingCount ?? 0)%"></span>
+                                <span class="seg-failed" style="width: @GetDistributionPercent(_metrics?.FailedCount ?? 0)%"></span>
+                            </div>
+                            <div class="summary-hint" title="@($"{_metrics?.PendingCount ?? 0} chờ · {_metrics?.FailedCount ?? 0} lỗi · {_metrics?.CancelledCount ?? 0} hủy")">
+                                @(_metrics?.PendingCount ?? 0) chờ · @(_metrics?.FailedCount ?? 0) lỗi · @(_metrics?.CancelledCount ?? 0) hủy
+                            </div>
+                        </div>
+                        <div class="stat-icon stat-blue" aria-hidden="true">
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/></svg>
+                        </div>
+                    </div>
+
+                    <div class="summary-cell kpi-sky">
+                        <div class="summary-main">
+                            <div class="summary-label">Đang trong luồng</div>
+                            <div class="summary-value" style="color: var(--processing);">@((_metrics?.PendingCount ?? 0) + (_metrics?.ProcessingCount ?? 0))</div>
+                            <div class="summary-hint">@(_metrics?.PendingCount ?? 0) chờ Queue · @(_metrics?.ProcessingCount ?? 0) tại Worker</div>
+                        </div>
+                        <div class="stat-icon stat-sky" aria-hidden="true">
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                        </div>
+                    </div>
+
+                    <div class="summary-cell kpi-green">
+                        <div class="summary-main">
+                            <div class="summary-label">Hoàn thành</div>
+                            <div class="summary-value" style="color: var(--completed);">@(_metrics?.CompletedCount ?? 0)</div>
+                            <div class="mini-progress-track" aria-hidden="true">
+                                <span class="mini-progress-fill" style="width: @((_metrics?.SuccessRatePercent ?? 0).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture))%"></span>
+                            </div>
+                            <div class="summary-hint">Tỉ lệ @((_metrics?.SuccessRatePercent ?? 0).ToString("0.##"))% · TB @((_metrics?.AverageProcessingMs ?? 0).ToString("0")) ms</div>
+                        </div>
+                        <div class="stat-icon stat-green" aria-hidden="true">
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+                        </div>
+                    </div>
+
+                    <div class="summary-cell kpi-amber">
+                        <div class="summary-main">
+                            <div class="summary-label">Doanh thu hoàn thành</div>
+                            <div class="summary-value summary-currency" title="@OrderUiHelpers.FormatCurrency(_metrics?.TotalCompletedRevenue ?? 0m)">@OrderUiHelpers.FormatCurrency(_metrics?.TotalCompletedRevenue ?? 0m)</div>
+                            <div class="summary-hint">
+                                @if (ActiveWorkerCount > 0)
+                                {
+                                    <span>@ActiveWorkerCount worker xử lý · Outbox @(_metrics?.PendingOutboxCount ?? 0)</span>
+                                }
+                                else
+                                {
+                                    <span>Chưa có dữ liệu từ Worker</span>
+                                }
+                            </div>
+                        </div>
+                        <div class="stat-icon stat-amber" aria-hidden="true">
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="live-ticker">
+                    <div class="live-ticker-bar">
+                        <div class="live-ticker-left">
+                            <span class="live-pill">
+                                <span class="live-dot @(_isInteractive ? "is-live" : "")"></span>
+                                <span>SignalR Realtime</span>
+                            </span>
+                            @if (_latestEvent is not null)
+                            {
+                                <button type="button" class="ticker-event-btn" @onclick="() => ViewDetailAsync(_latestEvent.OrderId)">
+                                    <span class="mono muted">#@OrderUiHelpers.ShortId(_latestEvent.OrderId)</span>
+                                    <strong>@_latestEvent.CustomerName</strong>
+                                    <span class="badge badge-@_latestEvent.PreviousStatus">@_latestEvent.PreviousStatus</span>
+                                    <span class="muted">→</span>
+                                    <span class="badge badge-@_latestEvent.NewStatus">@_latestEvent.NewStatus</span>
+                                    @if (!string.IsNullOrWhiteSpace(_latestEvent.WorkerId))
+                                    {
+                                        <span class="mono muted">@_latestEvent.WorkerId@(_latestEvent.ProcessingDurationMs.HasValue ? $" · {_latestEvent.ProcessingDurationMs}ms" : "")</span>
+                                    }
+                                    <span class="muted">@OrderUiHelpers.FormatTime(_latestEvent.OccurredAt)</span>
+                                </button>
+                            }
+                            else
+                            {
+                                <span class="muted" style="font-size:0.81rem;">
+                                    Đang lắng nghe sự kiện realtime từ RabbitMQ · 0 sự kiện trong phiên.
+                                </span>
+                            }
+                        </div>
+                        <div class="live-ticker-right">
+                            @if (_feedEvents.Count > 0)
+                            {
+                                <button type="button" class="ghost sm" @onclick="() => _expandInlineFeed = !_expandInlineFeed">
+                                    @(_expandInlineFeed ? "Thu gọn" : $"Gần đây ({_feedEvents.Count})")
+                                </button>
+                            }
+                            <button type="button" class="action-pill action-pill-primary" @onclick='() => SelectSection("system")'>
+                                Nhật ký đầy đủ
+                            </button>
+                        </div>
+                    </div>
+
+                    @if (_expandInlineFeed && _feedEvents.Count > 0)
+                    {
+                        <div class="ticker-drawer">
+                            @foreach (var evt in _feedEvents.Take(4))
+                            {
+                                <div class="ticker-row" @onclick="() => ViewDetailAsync(evt.OrderId)">
+                                    <div class="ticker-row-left">
+                                        <span class="mono muted">#@OrderUiHelpers.ShortId(evt.OrderId)</span>
+                                        <strong>@evt.CustomerName</strong>
+                                        <span class="badge badge-@evt.PreviousStatus">@evt.PreviousStatus</span>
+                                        <span class="muted">→</span>
+                                        <span class="badge badge-@evt.NewStatus">@evt.NewStatus</span>
+                                        <span class="muted ticker-note">@evt.Note</span>
+                                    </div>
+                                    <div class="mono muted" style="font-size:0.75rem; white-space:nowrap;">
+                                        @(!string.IsNullOrWhiteSpace(evt.WorkerId) ? $"{evt.WorkerId} · " : "")@OrderUiHelpers.FormatTime(evt.OccurredAt)
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+
+                <div class="card">
+                    <div class="toolbar">
+                        <div style="display:flex; align-items:center; gap:8px;">
+                            <h2 style="margin: 0;">Danh sách đơn hàng</h2>
+                            <span class="endpoint-chip mono">GET /orders</span>
+                        </div>
+                        <div class="toolbar-controls">
+                            <div class="search-pill-wrap">
+                                <svg class="search-pill-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                                <input
+                                    type="text"
+                                    class="search-pill"
+                                    placeholder="Tìm khách hàng hoặc dán UUID..."
+                                    @bind="_searchKeyword"
+                                    @bind:event="oninput"
+                                    @bind:after="HandleSearchInputAfterAsync" />
+                            </div>
+                            @if (TryParseSearchGuid(out var directOrderId))
+                            {
+                                <button type="button" class="primary sm" @onclick="() => ViewDetailAsync(directOrderId)">
+                                    Tra cứu ID
+                                </button>
+                            }
+                            <select class="select-pill" @bind="_sortFilter" @bind:after="ResetPageAndLoadAsync" style="width: 154px;">
+                                <option value="newest">Mới nhất</option>
+                                <option value="oldest">Cũ nhất</option>
+                                <option value="amount_desc">Giá trị cao nhất</option>
+                            </select>
+                            <button type="button" class="secondary sm" @onclick="() => LoadOrdersAsync()">Làm mới</button>
+                        </div>
+                    </div>
+
+                    @if (Session.IsAuthenticated)
+                    {
+                        <div class="filter-pills" role="tablist" aria-label="Lọc theo trạng thái đơn hàng">
+                            <button type="button" class="filter-pill @(string.IsNullOrEmpty(_statusFilter) ? "active" : "")" @onclick='() => SetStatusFilterAsync("")'>
+                                Tất cả <span class="pill-count">@(_metrics?.TotalOrders ?? _totalOrdersCount)</span>
+                            </button>
+                            <button type="button" class="filter-pill @(_statusFilter == "Pending" ? "active" : "")" @onclick='() => SetStatusFilterAsync("Pending")'>
+                                Pending <span class="pill-count">@(_metrics?.PendingCount ?? 0)</span>
+                            </button>
+                            <button type="button" class="filter-pill @(_statusFilter == "Processing" ? "active" : "")" @onclick='() => SetStatusFilterAsync("Processing")'>
+                                Processing <span class="pill-count">@(_metrics?.ProcessingCount ?? 0)</span>
+                            </button>
+                            <button type="button" class="filter-pill @(_statusFilter == "Completed" ? "active" : "")" @onclick='() => SetStatusFilterAsync("Completed")'>
+                                Completed <span class="pill-count">@(_metrics?.CompletedCount ?? 0)</span>
+                            </button>
+                            <button type="button" class="filter-pill @(_statusFilter == "Failed" ? "active" : "")" @onclick='() => SetStatusFilterAsync("Failed")'>
+                                Failed <span class="pill-count">@(_metrics?.FailedCount ?? 0)</span>
+                            </button>
+                            <button type="button" class="filter-pill @(_statusFilter == "Cancelled" ? "active" : "")" @onclick='() => SetStatusFilterAsync("Cancelled")'>
+                                Cancelled <span class="pill-count">@(_metrics?.CancelledCount ?? 0)</span>
+                            </button>
+                        </div>
+                    }
+
+                    @if (!Session.IsAuthenticated)
+                    {
+                        <div class="auth-empty-state">
+                            <div class="auth-empty-icon" aria-hidden="true">
+                                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                            </div>
+                            <div class="auth-empty-title">Đăng nhập để quản lý và theo dõi đơn hàng</div>
+                            <div class="auth-empty-desc">
+                                Hệ thống bảo vệ REST API bằng JWT &amp; phân quyền: <strong>Admin</strong> xem toàn bộ đơn, nhập kho và quản lý DLQ; <strong>Customer</strong> tạo và theo dõi đơn hàng của riêng mình.
+                            </div>
+                            <div class="auth-empty-actions">
+                                <button type="button" class="primary" @onclick='() => OpenAuthModal("login")'>Đăng nhập tài khoản</button>
+                                <button type="button" class="secondary" disabled="@_isAuthBusy" @onclick='() => QuickLoginAsync("admin", "Admin@123")'>Dùng thử Admin</button>
+                                <button type="button" class="ghost" disabled="@_isAuthBusy" @onclick='() => QuickLoginAsync("customer", "Customer@123")'>Dùng thử Customer</button>
+                            </div>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="table-wrap">
+                            <table class="orders-table">
+                                <thead>
+                                    <tr>
+                                        <th style="width:86px;">Mã đơn</th>
+                                        <th style="width:138px;">Khách hàng</th>
+                                        <th>Sản phẩm</th>
+                                        <th style="text-align:right; width:102px;">Tổng tiền</th>
+                                        <th style="width:74px;">Thời gian</th>
+                                        <th style="width:168px;">Trạng thái &amp; Worker</th>
+                                        <th style="text-align:right; width:212px;">Thao tác</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @if (!string.IsNullOrWhiteSpace(_ordersLoadError))
+                                    {
+                                        <tr>
+                                            <td colspan="7" style="color:#b91c1c; padding:16px 12px;">@_ordersLoadError</td>
+                                        </tr>
+                                    }
+                                    else if (_orders.Count == 0)
+                                    {
+                                        <tr>
+                                            <td colspan="7" class="muted" style="padding: 24px 12px; text-align:center;">
+                                                Không có đơn hàng nào khớp bộ lọc hiện tại.
+                                            </td>
+                                        </tr>
+                                    }
+                                    else
+                                    {
+                                        @foreach (var o in _orders)
+                                        {
+                                            var isSelected = _selectedOrder?.Id == o.Id;
+                                            var isSub = _subscribedOrderId.HasValue && _subscribedOrderId.Value == o.Id;
+                                            var rowNote = o.FailureReason ?? o.StatusNote;
+                                            <tr class="@(isSelected ? "active-row" : "")">
+                                                <td>
+                                                    <button type="button" class="id-link mono" title="@o.Id" @onclick="() => ViewDetailAsync(o.Id)">
+                                                        #@OrderUiHelpers.ShortId(o.Id)
+                                                    </button>
+                                                    @if (!string.IsNullOrWhiteSpace(o.CorrelationId))
+                                                    {
+                                                        <div class="mono muted cell-sub" title="Correlation ID: @o.CorrelationId">@o.CorrelationId</div>
+                                                    }
+                                                </td>
+                                                <td>
+                                                    <div class="cell-primary">@o.CustomerName</div>
+                                                    @if (!string.IsNullOrWhiteSpace(o.CustomerEmail))
+                                                    {
+                                                        <div class="muted cell-sub cell-truncate" title="@o.CustomerEmail">@o.CustomerEmail</div>
+                                                    }
+                                                </td>
+                                                <td>
+                                                    <div class="product-lines">
+                                                        @foreach (var item in o.Items.Take(2))
+                                                        {
+                                                            <div class="product-line">
+                                                                <span class="product-name" title="@item.ProductName">@item.ProductName</span>
+                                                                <span class="qty-pill">×@item.Quantity</span>
+                                                            </div>
+                                                        }
+                                                        @if (o.Items.Count > 2)
+                                                        {
+                                                            <div class="muted cell-sub">+@(o.Items.Count - 2) sản phẩm khác</div>
+                                                        }
+                                                    </div>
+                                                </td>
+                                                <td style="text-align:right; white-space:nowrap;">
+                                                    <strong class="num-val">@OrderUiHelpers.FormatCurrency(o.TotalAmount)</strong>
+                                                </td>
+                                                <td style="white-space:nowrap;">
+                                                    <div class="time-primary">@OrderUiHelpers.FormatTime(o.CreatedAt)</div>
+                                                    <div class="muted cell-sub">@OrderUiHelpers.FormatDate(o.CreatedAt)</div>
+                                                </td>
+                                                <td>
+                                                    <div class="status-cell-top">
+                                                        <span class="badge badge-@o.Status" title="@OrderUiHelpers.GetStatusLabel(o.Status)">@o.Status</span>
+                                                        @if (!string.IsNullOrWhiteSpace(o.ProcessedByWorker))
+                                                        {
+                                                            <span class="mono muted worker-tag" title="@o.ProcessedByWorker">
+                                                                @ShortWorkerName(o.ProcessedByWorker)@(o.ProcessingDurationMs.HasValue ? $" · {o.ProcessingDurationMs}ms" : "")
+                                                            </span>
+                                                        }
+                                                    </div>
+                                                    @if (!string.IsNullOrWhiteSpace(rowNote))
+                                                    {
+                                                        <div class="note-sub @(o.Status == "Failed" ? "is-err" : "")" title="@rowNote">@rowNote</div>
+                                                    }
+                                                </td>
+                                                <td style="text-align:right;">
+                                                    <div class="action-pill-group">
+                                                        <button type="button" class="action-pill @(isSelected ? "action-pill-active" : "action-pill-primary")" @onclick="() => ViewDetailAsync(o.Id)">Xem</button>
+                                                        <button type="button" class="action-pill @(isSub ? "action-pill-active" : "")" title="@(isSub ? "Bỏ theo dõi SignalR" : "Theo dõi riêng qua SignalR")" @onclick="() => ToggleSubscribeOrder(o.Id)">
+                                                            @(isSub ? "Bỏ dõi" : "Theo dõi")
+                                                        </button>
+                                                        @if (o.Status == "Pending")
+                                                        {
+                                                            <button type="button" class="action-pill" @onclick="() => OpenEditModal(o)">Sửa</button>
+                                                            <button type="button" class="action-pill action-pill-danger" @onclick="() => CancelOrderAsync(o.Id)">Hủy</button>
+                                                        }
+                                                        else if (o.Status is "Failed" or "Cancelled")
+                                                        {
+                                                            <button type="button" class="action-pill action-pill-primary" @onclick="() => RetryOrderAsync(o.Id)">Thử lại</button>
+                                                            <button type="button" class="action-pill action-pill-danger" @onclick="() => RequestDeleteOrder(o.Id)">Xóa</button>
+                                                        }
+                                                        else if (o.Status == "Completed")
+                                                        {
+                                                            <button type="button" class="action-pill action-pill-danger" @onclick="() => RequestDeleteOrder(o.Id)">Xóa</button>
+                                                        }
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        }
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+
+                        <div class="table-footer">
+                            <span class="muted" style="font-size:0.8rem;">
+                                Hiển thị @_orders.Count / @_totalOrdersCount đơn · Trang @_currentPage / @_totalPages
+                            </span>
+                            <div style="display:flex; gap:8px;">
+                                <button type="button" class="ghost sm" disabled="@(_currentPage <= 1)" @onclick="() => ChangePageAsync(-1)">← Trước</button>
+                                <button type="button" class="ghost sm" disabled="@(_currentPage >= _totalPages)" @onclick="() => ChangePageAsync(1)">Sau →</button>
+                            </div>
+                        </div>
+                    }
+                </div>
+
+                <OrderDetailPanel
+                    Order="_selectedOrder"
+                    IsSubscribed="@(_selectedOrder is not null && _subscribedOrderId == _selectedOrder.Id)"
+                    OnToggleSubscribe="ToggleSubscribeOrder"
+                    OnRefresh="RefreshSelectedOrderAsync"
+                    OnClose="CloseDetail" />
+            }
+            else if (_activeSection == "create")
+            {
+                <div class="grid">
+                    <div class="card">
+                        <div class="card-header">
+                            <div style="display:flex; align-items:center; gap:8px;">
+                                <h2>Tạo đơn hàng mới</h2>
+                                <span class="endpoint-chip mono">POST /orders</span>
+                            </div>
+                            <span class="draft-total-pill">
+                                Tạm tính: <strong>@OrderUiHelpers.FormatCurrency(DraftTotal)</strong>
+                            </span>
+                        </div>
+
+                        <div class="form-grid-2">
+                            <div>
+                                <label for="customerName">Tên khách hàng *</label>
+                                <input id="customerName" @bind="_customerName" placeholder="Nhập tên khách hàng" />
+                            </div>
+                            <div>
+                                <label for="customerEmail">Email khách hàng</label>
+                                <input id="customerEmail" @bind="_customerEmail" placeholder="email@example.com" />
+                            </div>
+                        </div>
+
+                        @if (_products.Count > 0)
+                        {
+                            <div class="quick-catalog">
+                                <div class="quick-catalog-head">
+                                    <span>Chọn nhanh từ kho sản phẩm</span>
+                                    <span class="muted" style="font-size:0.74rem;">Nhấn để thêm vào đơn</span>
+                                </div>
+                                <div class="catalog-chips">
+                                    @foreach (var prod in _products)
+                                    {
+                                        var outOfStock = prod.StockQuantity <= 0;
+                                        <button type="button" class="catalog-chip @(outOfStock ? "is-empty" : "")" @onclick="() => AddCatalogProductInline(prod)">
+                                            <span class="catalog-chip-name">@prod.Name</span>
+                                            <span class="catalog-chip-stock @(outOfStock ? "err" : "ok")">Tồn: @prod.StockQuantity</span>
+                                        </button>
+                                    }
+                                </div>
+                            </div>
+                        }
+
+                        <div class="items-box">
+                            <div class="items-header">
+                                <span>Danh sách sản phẩm &amp; số lượng</span>
+                                <button type="button" class="ghost sm" @onclick="AddDraftItem">+ Thêm dòng</button>
+                            </div>
+                            <div class="item-row-labels">
+                                <span>Tên sản phẩm</span>
+                                <span>Số lượng</span>
+                                <span>Đơn giá (VNĐ)</span>
+                                <span></span>
+                            </div>
+                            <div id="itemsContainer">
+                                @foreach (var item in _draftItems)
+                                {
+                                    <div class="item-row">
+                                        <input type="text" placeholder="Tên sản phẩm" @bind="item.ProductName" @bind:event="oninput" />
+                                        <input type="number" min="1" max="10000" placeholder="SL" @bind="item.Quantity" @bind:event="oninput" />
+                                        <input type="number" min="1" step="1000" placeholder="Đơn giá" @bind="item.UnitPrice" @bind:event="oninput" />
+                                        <button type="button" class="ghost sm icon-btn" title="Xóa dòng" disabled="@(_draftItems.Count <= 1)" @onclick="() => RemoveDraftItem(item)">✕</button>
+                                    </div>
+                                }
+                            </div>
+                        </div>
+
+                        <div class="actions">
+                            <button id="btnSubmit" type="button" class="primary" disabled="@_isSubmittingOrder" @onclick="CreateOrderAsync">
+                                @(_isSubmittingOrder ? "Đang gửi đơn..." : "Gửi đơn hàng")
+                            </button>
+                            <button type="button" class="ghost" @onclick="() => _showDevTools = !_showDevTools">
+                                @(_showDevTools ? "Ẩn Idempotency-Key" : "Idempotency-Key")
+                            </button>
+                        </div>
+
+                        <div class="demo-scenarios">
+                            <div class="demo-scenarios-title">Kịch bản kiểm thử nhanh theo Đề tài 01</div>
+                            <div class="actions" style="margin-top:6px;">
+                                <button type="button" class="secondary sm" disabled="@_isSubmittingOrder" @onclick="CreateValidPresetOrderAsync">
+                                    Đơn hợp lệ (→ Completed)
+                                </button>
+                                <button type="button" class="secondary sm" disabled="@_isSubmittingOrder" @onclick="CreateFailPresetOrderAsync">
+                                    Đơn lỗi / Hết hàng (→ Failed)
+                                </button>
+                                <button id="btnBatchTest" type="button" class="secondary sm" disabled="@_isBatchSubmitting" @onclick="CreateBatchStressTestAsync">
+                                    @(_isBatchSubmitting ? "Đang gửi 10 đơn..." : "Stress Test 10 đơn (Workers)")
+                                </button>
+                            </div>
+                        </div>
+
+                        @if (_showDevTools)
+                        {
+                            <div class="dev-tools-box">
+                                <div class="form-grid-2" style="grid-template-columns: 1fr auto; align-items: end; margin-bottom:0;">
+                                    <div>
+                                        <label for="idempotencyKey">Idempotency-Key (chống gửi trùng POST /orders)</label>
+                                        <input id="idempotencyKey" @bind="_idempotencyKey" placeholder="Để trống nếu tạo đơn bình thường" class="mono" />
+                                    </div>
+                                    <div style="display:flex; gap:6px;">
+                                        <button type="button" class="ghost sm" @onclick="GenerateIdempotencyKey">Sinh key</button>
+                                        <button type="button" class="ghost sm" disabled="@_isSubmittingOrder" @onclick="TestIdempotencyDuplicateAsync">Test gửi trùng</button>
+                                    </div>
+                                </div>
+                            </div>
+                        }
+
+                        @if (!string.IsNullOrWhiteSpace(_createResultMessage))
+                        {
+                            <div id="createResult" class="alert show @(_createResultIsError ? "err" : "ok")">
+                                @if (_createdOrderIdForAlert.HasValue)
+                                {
+                                    <span>Đã nhận đơn </span>
+                                    <button type="button" class="link-btn mono" @onclick="() => ViewOrderFromOtherTabAsync(_createdOrderIdForAlert.Value)">
+                                        @_createdOrderIdForAlert.Value
+                                    </button>
+                                    @if (_createdOrderReplay)
+                                    {
+                                        <span class="tag-sub" style="margin-left:4px;">Idempotent Replay</span>
+                                    }
+                                    <span> @_createResultMessage</span>
+                                }
+                                else
+                                {
+                                    @_createResultMessage
+                                }
+                            </div>
+                        }
+                    </div>
+
+                    <div class="create-right-col">
+                        <div class="card">
+                            <div class="card-header">
+                                <h2>Theo dõi tiến trình trực tiếp</h2>
+                                @if (_trackedOrderId.HasValue)
+                                {
+                                    <button type="button" class="action-pill action-pill-primary" @onclick="() => ViewOrderFromOtherTabAsync(_trackedOrderId.Value)">
+                                        Xem chi tiết →
+                                    </button>
+                                }
+                            </div>
+
+                            @if (_trackedOrderId.HasValue)
+                            {
+                                <div class="tracker-summary">
+                                    <div>
+                                        <div class="cell-primary">@_trackedOrderCustomer</div>
+                                        <div class="mono muted" style="font-size:0.75rem;">
+                                            #@OrderUiHelpers.ShortId(_trackedOrderId.Value) · @OrderUiHelpers.FormatCurrency(_trackedOrderTotal)
+                                        </div>
+                                    </div>
+                                    <span class="badge badge-@_trackedOrderStatus">@_trackedOrderStatus</span>
+                                </div>
+
+                                <OrderLifecycleStepper
+                                    Compact="true"
+                                    Status="@_trackedOrderStatus"
+                                    WorkerId="@_trackedOrderWorker"
+                                    DurationMs="@_trackedOrderDurationMs"
+                                    Note="@_trackedOrderNote" />
+
+                                @if (!string.IsNullOrWhiteSpace(_trackedOrderNote))
+                                {
+                                    <div class="tracker-note @(_trackedOrderStatus == "Failed" ? "is-err" : "")">@_trackedOrderNote</div>
+                                }
+                            }
+                            else
+                            {
+                                <div class="tracker-empty">
+                                    <OrderLifecycleStepper Compact="true" Status="Pending" />
+                                    <p class="muted" style="margin:10px 0 0; font-size:0.8rem;">
+                                        Gửi một đơn hàng bên trái để quan sát trạng thái chuyển tự động từ <strong>Pending → Processing → Completed / Failed</strong> theo thời gian thực qua SignalR.
+                                    </p>
+                                </div>
+                            }
+                        </div>
+
+                        <div class="card">
+                            <div class="card-header">
+                                <h2>Sự kiện SignalR trực tiếp</h2>
+                                <div style="display: flex; gap: 8px; align-items: center;">
+                                    <span class="muted" style="font-size: 0.78rem;">@_eventCounter sự kiện</span>
+                                    <button type="button" class="ghost sm" @onclick="ClearFeed">Xóa</button>
+                                </div>
+                            </div>
+
+                            <div id="feed" class="feed" style="max-height: 360px;">
+                                @{
+                                    var visibleFeed = GetVisibleFeedEvents().ToList();
+                                }
+                                @if (visibleFeed.Count == 0)
+                                {
+                                    <div class="muted" style="font-size: 0.83rem; padding: 6px 0;">
+                                        Chưa có sự kiện nào trong phiên. Khi gửi đơn, thông báo từ Notification Service sẽ xuất hiện ngay tại đây.
+                                    </div>
+                                }
+                                else
+                                {
+                                    @foreach (var evt in visibleFeed)
+                                    {
+                                        <div class="feed-item status-@evt.NewStatus" @onclick="() => ViewOrderFromOtherTabAsync(evt.OrderId)">
+                                            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
+                                                <strong>@evt.CustomerName</strong>
+                                                <span class="muted" style="font-size:0.75rem;">@OrderUiHelpers.FormatTime(evt.OccurredAt)</span>
+                                            </div>
+                                            <div class="mono muted" style="margin-bottom:5px; font-size:0.74rem;">
+                                                #@OrderUiHelpers.ShortId(evt.OrderId) · @OrderUiHelpers.FormatCurrency(evt.TotalAmount)@(!string.IsNullOrWhiteSpace(evt.WorkerId) ? $" · {evt.WorkerId}" : "")@(evt.ProcessingDurationMs.HasValue ? $" · {evt.ProcessingDurationMs}ms" : "")
+                                            </div>
+                                            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+                                                <span class="badge badge-@evt.PreviousStatus">@evt.PreviousStatus</span>
+                                                <span class="muted">→</span>
+                                                <span class="badge badge-@evt.NewStatus">@evt.NewStatus</span>
+                                                <span class="muted" style="font-size:0.79rem;">@evt.Note</span>
+                                            </div>
+                                        </div>
+                                    }
+                                }
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            }
+            else if (_activeSection == "products")
+            {
+                <div class="summary-strip summary-strip-3">
+                    <div class="summary-cell kpi-blue">
+                        <div class="summary-main">
+                            <div class="summary-label">Tổng mã sản phẩm</div>
+                            <div class="summary-value">@_products.Count</div>
+                            <div class="summary-hint">Danh mục kiểm tra tồn kho bởi Worker</div>
+                        </div>
+                        <div class="stat-icon stat-blue" aria-hidden="true">
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/></svg>
+                        </div>
+                    </div>
+                    <div class="summary-cell kpi-green">
+                        <div class="summary-main">
+                            <div class="summary-label">Tổng tồn kho khả dụng</div>
+                            <div class="summary-value" style="color:var(--completed);">@_products.Sum(p => p.StockQuantity)</div>
+                            <div class="summary-hint">Trừ kho tự động (Saga hoàn kho khi lỗi)</div>
+                        </div>
+                        <div class="stat-icon stat-green" aria-hidden="true">
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                        </div>
+                    </div>
+                    <div class="summary-cell kpi-amber">
+                        <div class="summary-main">
+                            <div class="summary-label">Hết hàng / Sắp hết (&le;5)</div>
+                            <div class="summary-value" style="color:@(_products.Any(p => p.StockQuantity <= 5) ? "var(--failed)" : "var(--text)");">@_products.Count(p => p.StockQuantity <= 5)</div>
+                            <div class="summary-hint">Đặt vượt tồn kho sẽ chuyển Failed</div>
+                        </div>
+                        <div class="stat-icon stat-amber" aria-hidden="true">
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <div style="display:flex; align-items:center; gap:8px;">
+                            <h2>Danh mục &amp; Tồn kho sản phẩm</h2>
+                            <span class="endpoint-chip mono">GET /products</span>
+                        </div>
+                        <button type="button" class="secondary sm" @onclick="LoadProductsAsync">Làm mới</button>
+                    </div>
+
+                    @if (!string.IsNullOrWhiteSpace(_catalogFeedbackMessage))
+                    {
+                        <div id="catalogFeedback" class="alert show @(_catalogFeedbackIsError ? "err" : "ok")" style="margin-top:0; margin-bottom:12px;">@_catalogFeedbackMessage</div>
+                    }
+
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Mã SKU</th>
+                                    <th>Tên sản phẩm</th>
+                                    <th style="text-align:right;">Đơn giá</th>
+                                    <th style="width:180px;">Tồn kho</th>
+                                    <th>Cập nhật</th>
+                                    <th style="text-align:right;">Thao tác</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @if (_productsLoading)
+                                {
+                                    <tr><td colspan="6" class="muted">Đang tải danh mục sản phẩm...</td></tr>
+                                }
+                                else if (_products.Count == 0)
+                                {
+                                    <tr><td colspan="6" class="muted">Chưa có sản phẩm nào trong kho.</td></tr>
+                                }
+                                else
+                                {
+                                    var maxStock = Math.Max(1, _products.Max(p => p.StockQuantity));
+                                    @foreach (var product in _products)
+                                    {
+                                        var outOfStock = product.StockQuantity <= 0;
+                                        var lowStock = product.StockQuantity > 0 && product.StockQuantity <= 5;
+                                        var stockPct = Math.Min(100, (int)Math.Round(product.StockQuantity * 100.0 / maxStock));
+                                        <tr>
+                                            <td class="mono muted">@product.Sku</td>
+                                            <td><strong>@product.Name</strong></td>
+                                            <td style="text-align:right; white-space:nowrap;"><strong>@OrderUiHelpers.FormatCurrency(product.UnitPrice)</strong></td>
+                                            <td>
+                                                <div class="stock-cell">
+                                                    <span class="badge @(outOfStock ? "badge-Failed" : lowStock ? "badge-Pending" : "badge-Completed")">
+                                                        @(outOfStock ? "Hết hàng (0)" : $"{product.StockQuantity} sp")
+                                                    </span>
+                                                    <div class="stock-bar">
+                                                        <span class="@(outOfStock ? "is-empty" : lowStock ? "is-low" : "is-ok")" style="width:@stockPct%"></span>
+                                                    </div>
+                                                </div>
+                                            </td>
+                                            <td class="muted" style="font-size:0.79rem; white-space:nowrap;">@OrderUiHelpers.FormatDateTime(product.UpdatedAt)</td>
+                                            <td style="text-align:right;">
+                                                <div class="action-pill-group">
+                                                    <button type="button" class="action-pill action-pill-primary" @onclick="() => UseCatalogProduct(product)">+ Tạo đơn</button>
+                                                    <button type="button" class="action-pill" @onclick="() => RestockProductAsync(product, 10)">+10 nhập kho</button>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    }
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            }
+            else if (_activeSection == "system")
+            {
+                <div class="card">
+                    <div class="card-header">
+                        <h2>Sơ đồ kiến trúc phân tán (Đề tài 01)</h2>
+                        <span class="muted" style="font-size:0.79rem;">Các service độc lập giao tiếp bất đồng bộ qua RabbitMQ &amp; SignalR</span>
+                    </div>
+
+                    <div class="arch-diagram">
+                        <div class="arch-flow">
+                            <div class="arch-box">
+                                <div class="arch-box-kicker">Client</div>
+                                <div class="arch-box-title">Blazor / Console</div>
+                                <div class="arch-box-sub">Tạo đơn &amp; theo dõi</div>
+                            </div>
+                            <span class="arch-arrow">→</span>
+                            <div class="arch-box arch-box-primary">
+                                <div class="arch-box-kicker"><span class="dot @GetApiDotClass()"></span> REST API</div>
+                                <div class="arch-box-title">Order API</div>
+                                <div class="arch-box-sub mono">@Session.ApiBaseUrl</div>
+                            </div>
+                            <span class="arch-arrow">→</span>
+                            <div class="arch-box">
+                                <div class="arch-box-kicker"><span class="dot @(Consumer.IsConnected ? "connected" : "warn")"></span> Message Broker</div>
+                                <div class="arch-box-title">RabbitMQ</div>
+                                <div class="arch-box-sub mono">order.process.queue</div>
+                            </div>
+                            <span class="arch-arrow">→</span>
+                            <div class="arch-box">
+                                <div class="arch-box-kicker"><span class="dot connected"></span> Async Consumer</div>
+                                <div class="arch-box-title">Order Worker</div>
+                                <div class="arch-box-sub">@ActiveWorkerCount worker · Saga</div>
+                            </div>
+                            <span class="arch-arrow">→</span>
+                            <div class="arch-box arch-box-success">
+                                <div class="arch-box-kicker"><span class="dot @(_isInteractive ? "connected" : "warn")"></span> Realtime Push</div>
+                                <div class="arch-box-title">Notification</div>
+                                <div class="arch-box-sub mono">@Session.HubPath (@Consumer.MessagesBroadcasted)</div>
+                            </div>
+                        </div>
+
+                        <div class="arch-bottom-bar">
+                            <div class="arch-db-pill">
+                                <span class="dot @GetDbDotClass()"></span>
+                                <strong>PostgreSQL Database</strong>
+                                <span class="muted">(@_dbHealthText · Lưu Orders, StatusHistory, OutboxMessages, Products, Users — dùng chung bởi Order API &amp; Order Worker)</span>
+                            </div>
+                            <div class="api-endpoints-list">
+                                <span class="endpoint-chip mono">POST /orders</span>
+                                <span class="endpoint-chip mono">GET /orders</span>
+                                <span class="endpoint-chip mono">GET /orders/{id}</span>
+                                <span class="endpoint-chip mono">PUT /orders/{id}</span>
+                                <span class="endpoint-chip mono">DELETE /orders/{id}</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="grid system-grid">
+                    <div class="card">
+                        <div class="card-header">
+                            <h2>Phân tải Worker (Competing Consumers)</h2>
+                            <button type="button" class="secondary sm" @onclick="LoadMetricsAsync">Cập nhật</button>
+                        </div>
+
+                        @if (!Session.IsAuthenticated)
+                        {
+                            <div class="muted" style="font-size:0.84rem;">
+                                Đăng nhập để xem thống kê sản lượng từng Worker.
+                            </div>
+                        }
+                        else if (_metrics is null || _metrics.OrdersByWorker.Count == 0)
+                        {
+                            <div class="muted" style="font-size:0.84rem;">
+                                Chưa có dữ liệu xử lý từ Worker. Hãy gửi đơn hoặc chạy Stress Test 10 đơn để xem phân tải.
+                            </div>
+                        }
+                        else
+                        {
+                            var totalProcessed = Math.Max(1, _metrics.OrdersByWorker.Values.Sum());
+                            <div class="worker-bars">
+                                @foreach (var kv in _metrics.OrdersByWorker.OrderByDescending(x => x.Value))
+                                {
+                                    var pct = (kv.Value * 100.0) / totalProcessed;
+                                    <div class="worker-bar-row">
+                                        <div class="worker-bar-head">
+                                            <span class="mono" style="font-weight:600;">@kv.Key</span>
+                                            <span class="muted" style="font-size:0.79rem;"><strong>@kv.Value</strong> đơn (@pct.ToString("0.#")%)</span>
+                                        </div>
+                                        <div class="worker-bar-track">
+                                            <div class="worker-bar-fill" style="width: @pct.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)%"></div>
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                            <div class="worker-foot-metrics">
+                                <span>Tỉ lệ thành công: <strong>@_metrics.SuccessRatePercent.ToString("0.##")%</strong></span>
+                                <span>Độ trễ TB: <strong>@_metrics.AverageProcessingMs.ToString("0.##") ms</strong></span>
+                                <span>Outbox chờ gửi: <strong>@_metrics.PendingOutboxCount</strong></span>
+                            </div>
+                        }
+                    </div>
+
+                    <div id="dlqCard" class="card">
+                        <div class="card-header">
+                            <h2>
+                                Dead-Letter Queue
+                                <span class="role-badge role-Admin" style="margin-left:4px;">Admin</span>
+                            </h2>
+                            @if (Session.IsAdmin)
+                            {
+                                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                    <button type="button" class="ghost sm" @onclick="LoadDlqAsync">Kiểm tra</button>
+                                    <button type="button" class="danger sm" @onclick="SimulatePoisonMessageAsync">Giả lập lỗi</button>
+                                    <button type="button" class="success sm" @onclick="ReplayDlqAsync">Replay</button>
+                                </div>
+                            }
+                        </div>
+
+                        <div style="font-size:0.84rem;">
+                            @if (!Session.IsAuthenticated)
+                            {
+                                <span class="muted">
+                                    Cần đăng nhập <strong>Admin</strong> để kiểm tra <span class="mono">order.process.dlq</span>.
+                                    <button type="button" class="secondary sm" style="margin-left:8px;" @onclick='() => QuickLoginAsync("admin", "Admin@123")'>Demo Admin</button>
+                                </span>
+                            }
+                            else if (!Session.IsAdmin)
+                            {
+                                <span class="muted">
+                                    Tài khoản <strong>Customer</strong> không có quyền quản lý DLQ.
+                                    <button type="button" class="ghost sm" style="margin-left:8px;" @onclick='() => QuickLoginAsync("admin", "Admin@123")'>Đổi sang Admin</button>
+                                </span>
+                            }
+                            else if (!string.IsNullOrWhiteSpace(_dlqError))
+                            {
+                                <span style="color:#b91c1c;">@_dlqError</span>
+                            }
+                            else if (_dlqItems.Count == 0)
+                            {
+                                <div class="muted">
+                                    @(_dlqLoaded ? "Dead-Letter Queue trống (0 message lỗi)." : "Chưa có message lỗi nào trong order.process.dlq.")
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="feed" style="max-height:240px;">
+                                    @foreach (var item in _dlqItems)
+                                    {
+                                        <div class="feed-item status-Failed" style="cursor:default;">
+                                            <div style="display:flex; justify-content:space-between; gap:8px;">
+                                                <strong>Order: <span class="mono">@(string.IsNullOrWhiteSpace(item.OrderId) ? "Poison / Invalid JSON" : item.OrderId)</span></strong>
+                                                <span class="muted" style="font-size:0.75rem;">@OrderUiHelpers.FormatDateTimeString(item.FailedAt)</span>
+                                            </div>
+                                            <div class="muted" style="font-size:0.79rem; margin:3px 0;">
+                                                Lý do: <span style="color:#b91c1c;">@(item.FailureReason ?? "Unknown")</span>
+                                                @if (!string.IsNullOrWhiteSpace(item.WorkerId))
+                                                {
+                                                    <span> · <span class="mono">@item.WorkerId</span></span>
+                                                }
+                                            </div>
+                                            <div class="mono muted" style="font-size:0.73rem; word-break:break-all;">@item.RawPayload</div>
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <div style="display:flex; align-items:center; gap:8px;">
+                            <h2>Nhật ký sự kiện SignalR trực tiếp</h2>
+                            <span class="endpoint-chip mono">@Session.HubPath</span>
+                        </div>
+                        <div style="display: flex; gap: 8px; align-items: center;">
+                            <span class="muted" style="font-size: 0.8rem;">@_eventCounter sự kiện phiên này</span>
+                            <button type="button" class="ghost sm" @onclick="ClearFeed">Xóa log</button>
+                        </div>
+                    </div>
+
+                    @if (_subscribedOrderId.HasValue)
+                    {
+                        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-bottom: 10px; font-size: 0.81rem;">
+                            <span class="tag-sub">Theo dõi riêng SignalR Group: <span class="mono">@_subscribedOrderId.Value</span></span>
+                            <button type="button" class="@(_filterFeedToSubscribed ? "primary sm" : "ghost sm")" @onclick="ToggleFeedFilter">
+                                @(_filterFeedToSubscribed ? "Đang lọc theo đơn này" : "Chỉ hiện đơn này")
+                            </button>
+                            <button type="button" class="ghost sm" @onclick="UnsubscribeCurrentOrder">Bỏ theo dõi</button>
+                        </div>
+                    }
+
+                    <div id="feed" class="feed" style="max-height: 440px;">
+                        @{
+                            var visibleFeed = GetVisibleFeedEvents().ToList();
+                        }
+                        @if (visibleFeed.Count == 0)
+                        {
+                            <div class="muted" style="font-size: 0.84rem; padding: 8px 0;">
+                                @(_feedCleared
+                                    ? "Đã xóa nhật ký sự kiện. Đang lắng nghe sự kiện mới..."
+                                    : "Chưa có sự kiện trạng thái nào trong phiên. Hãy tạo đơn hàng để xem luồng xử lý theo thời gian thực.")
+                            </div>
+                        }
+                        else
+                        {
+                            @foreach (var evt in visibleFeed)
+                            {
+                                var isSubEvent = _subscribedOrderId.HasValue && evt.OrderId == _subscribedOrderId.Value;
+                                <div class="feed-item status-@evt.NewStatus @(isSubEvent ? "subscribed" : "")" @onclick="() => ViewOrderFromOtherTabAsync(evt.OrderId)">
+                                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
+                                        <div>
+                                            <strong>@evt.CustomerName</strong>
+                                            @if (isSubEvent)
+                                            {
+                                                <span class="tag-sub" style="margin-left:6px;">Theo dõi riêng</span>
+                                            }
+                                        </div>
+                                        <span class="muted" style="font-size:0.76rem;">@OrderUiHelpers.FormatTime(evt.OccurredAt)</span>
+                                    </div>
+                                    <div class="mono muted" style="margin-bottom:5px; font-size:0.75rem;">
+                                        Mã đơn: #@OrderUiHelpers.ShortId(evt.OrderId) · @OrderUiHelpers.FormatCurrency(evt.TotalAmount)@(!string.IsNullOrWhiteSpace(evt.CorrelationId) ? $" · Trace: {evt.CorrelationId}" : "")@(!string.IsNullOrWhiteSpace(evt.WorkerId) ? $" · Worker: {evt.WorkerId}" : "")@(evt.ProcessingDurationMs.HasValue ? $" · {evt.ProcessingDurationMs} ms" : "")
+                                    </div>
+                                    <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+                                        <span class="badge badge-@evt.PreviousStatus">@evt.PreviousStatus</span>
+                                        <span class="muted">→</span>
+                                        <span class="badge badge-@evt.NewStatus">@evt.NewStatus</span>
+                                        <span class="muted" style="font-size:0.81rem;">@evt.Note</span>
+                                    </div>
+                                </div>
+                            }
+                        }
+                    </div>
+                </div>
+            }
+        </main>
+    </div>
+</div>
+
+<AuthModal
+    IsOpen="_showAuthModal"
+    InitialTab="@_authModalTab"
+    OnClose="CloseAuthModal"
+    OnAuthenticated="HandleAuthenticatedAsync" />
+
+<EditOrderModal
+    Order="_editingOrder"
+    OnClose="CloseEditModal"
+    OnSaved="HandleOrderEditedAsync" />
+
+@if (_confirmDeleteOrderId.HasValue)
+{
+    <div class="modal-backdrop open" @onclick="CancelDeletePrompt">
+        <div class="modal-panel" style="max-width:440px;" @onclick:stopPropagation="true">
+            <div class="card-header">
+                <div class="modal-header-group">
+                    <div class="modal-icon modal-icon-danger" aria-hidden="true">
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+                    </div>
+                    <div>
+                        <h2>Xác nhận xóa đơn hàng</h2>
+                        <div class="modal-subtitle">Thao tác này không thể hoàn tác</div>
+                    </div>
+                </div>
+                <button type="button" class="ghost sm icon-btn" aria-label="Đóng" @onclick="CancelDeletePrompt">✕</button>
+            </div>
+            <p style="margin: 0 0 14px; font-size:0.87rem; color: var(--text-secondary);">
+                Bạn có chắc chắn muốn xóa đơn hàng <span class="mono detail-id-chip">@_confirmDeleteOrderId.Value</span> khỏi hệ thống?
+            </p>
+            <div class="modal-footer">
+                <button type="button" class="ghost" @onclick="CancelDeletePrompt">Hủy</button>
+                <button type="button" class="danger" @onclick="ConfirmDeleteOrderAsync">Xóa đơn hàng</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private const int PageSize = 10;
+
+    private readonly CancellationTokenSource _lifecycleCts = new();
+    private CancellationTokenSource? _refreshDebounceCts;
+    private CancellationTokenSource? _searchDebounceCts;
+    private bool _disposed;
+    private bool _isInteractive;
+    private string _activeSection = "orders";
+    private bool _showDevTools;
+    private bool _expandInlineFeed;
+
+    private bool _showConfigDrawer;
+    private string _configApiUrl = string.Empty;
+    private string _configHubPath = "/hubs/orders";
+    private string _apiHealthText = "Order API: Đang kiểm tra...";
+    private bool? _apiHealthy;
+    private string _dbHealthText = "Đang kiểm tra";
+    private bool? _dbHealthy;
+
+    private bool _showAuthModal;
+    private string _authModalTab = "login";
+    private bool _isAuthBusy;
+
+    private OrderMetricsResponse? _metrics;
+    private List<ProductResponse> _products = [];
+    private bool _productsLoading = true;
+    private string? _catalogFeedbackMessage;
+    private bool _catalogFeedbackIsError;
+
+    private string _customerName = "Nguyễn Văn An";
+    private string _customerEmail = "nguyenvanan@example.com";
+    private string _idempotencyKey = string.Empty;
+    private List<OrderItemDraft> _draftItems =
+    [
+        new OrderItemDraft { ProductName = "Laptop Dell XPS 15", Quantity = 1, UnitPrice = 32000000m }
+    ];
+    private bool _isSubmittingOrder;
+    private bool _isBatchSubmitting;
+    private string? _createResultMessage;
+    private bool _createResultIsError;
+    private Guid? _createdOrderIdForAlert;
+    private bool _createdOrderReplay;
+
+    private readonly List<OrderStatusChangedEvent> _feedEvents = [];
+    private OrderStatusChangedEvent? _latestEvent;
+    private int _eventCounter;
+    private bool _feedCleared;
+    private Guid? _subscribedOrderId;
+    private bool _filterFeedToSubscribed;
+
+    private Guid? _trackedOrderId;
+    private string _trackedOrderCustomer = string.Empty;
+    private decimal _trackedOrderTotal;
+    private string _trackedOrderStatus = "Pending";
+    private string? _trackedOrderWorker;
+    private long? _trackedOrderDurationMs;
+    private string? _trackedOrderNote;
+
+    private List<OrderResponse> _orders = [];
+    private string? _ordersLoadError;
+    private string _searchKeyword = string.Empty;
+    private string _statusFilter = string.Empty;
+    private string _sortFilter = "newest";
+    private int _currentPage = 1;
+    private int _totalPages = 1;
+    private int _totalOrdersCount;
+
+    private List<DeadLetterMessageInfo> _dlqItems = [];
+    private string? _dlqError;
+    private bool _dlqLoaded;
+
+    private OrderResponse? _selectedOrder;
+    private OrderResponse? _editingOrder;
+    private Guid? _confirmDeleteOrderId;
+
+    private decimal DraftTotal => _draftItems
+        .Where(i => !string.IsNullOrWhiteSpace(i.ProductName))
+        .Sum(i => Math.Max(0, i.Quantity) * Math.Max(0m, i.UnitPrice));
+
+    private int ActiveWorkerCount => _metrics?.OrdersByWorker.Count ?? 0;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _configApiUrl = Session.ApiBaseUrl;
+        _configHubPath = Session.HubPath;
+
+        Consumer.StatusEventReceived += HandleStatusEventReceived;
+        Session.OnChange += HandleSessionChanged;
+
+        await Task.WhenAll(CheckHealthAsync(), LoadProductsAsync());
+
+        if (Session.IsAuthenticated)
+        {
+            await RefreshAuthenticatedViewsAsync();
+        }
+    }
+
+    protected override Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _isInteractive = true;
+            StateHasChanged();
+            _ = RunHealthLoopAsync(_lifecycleCts.Token);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private async Task RunHealthLoopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                await InvokeAsync(async () =>
+                {
+                    await CheckHealthAsync();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void HandleSessionChanged()
+    {
+        if (_disposed) return;
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void HandleStatusEventReceived(OrderStatusChangedEvent evt)
+    {
+        if (_disposed) return;
+
+        try
+        {
+            _ = InvokeAsync(() =>
+            {
+                if (_disposed) return;
+
+                if (_feedEvents.All(e => e.EventId != evt.EventId))
+                {
+                    _feedEvents.Insert(0, evt);
+                    if (_feedEvents.Count > 60)
+                    {
+                        _feedEvents.RemoveRange(60, _feedEvents.Count - 60);
+                    }
+                    _eventCounter++;
+                    _feedCleared = false;
+                }
+
+                _latestEvent = evt;
+
+                if (_createdOrderIdForAlert.HasValue && _createdOrderIdForAlert.Value == evt.OrderId)
+                {
+                    _createResultIsError = string.Equals(evt.NewStatus, "Failed", StringComparison.OrdinalIgnoreCase);
+                    _createResultMessage = $"— Trạng thái: {evt.NewStatus}" +
+                        (!string.IsNullOrWhiteSpace(evt.WorkerId) ? $" · {evt.WorkerId}" : "") +
+                        (evt.ProcessingDurationMs.HasValue ? $" ({evt.ProcessingDurationMs}ms)" : "");
+                }
+
+                if (!_trackedOrderId.HasValue || _trackedOrderId.Value == evt.OrderId)
+                {
+                    _trackedOrderId = evt.OrderId;
+                    _trackedOrderCustomer = evt.CustomerName;
+                    _trackedOrderTotal = evt.TotalAmount;
+                    _trackedOrderStatus = evt.NewStatus;
+                    if (!string.IsNullOrWhiteSpace(evt.WorkerId))
+                    {
+                        _trackedOrderWorker = evt.WorkerId;
+                    }
+                    if (evt.ProcessingDurationMs.HasValue)
+                    {
+                        _trackedOrderDurationMs = evt.ProcessingDurationMs;
+                    }
+                    _trackedOrderNote = evt.Note;
+                }
+
+                StateHasChanged();
+                ScheduleDebouncedRefresh(evt.OrderId);
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private void ScheduleDebouncedRefresh(Guid orderId)
+    {
+        _refreshDebounceCts?.Cancel();
+        _refreshDebounceCts?.Dispose();
+        _refreshDebounceCts = CancellationTokenSource.CreateLinkedTokenSource(_lifecycleCts.Token);
+        var token = _refreshDebounceCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(160, token);
+                await InvokeAsync(async () =>
+                {
+                    if (_disposed) return;
+
+                    var tasks = new List<Task> { LoadProductsAsync() };
+                    if (Session.IsAuthenticated)
+                    {
+                        tasks.Add(LoadOrdersAsync());
+                        tasks.Add(LoadMetricsAsync());
+                        if (_selectedOrder is not null && _selectedOrder.Id == orderId)
+                        {
+                            tasks.Add(ViewDetailAsync(orderId));
+                        }
+                    }
+
+                    await Task.WhenAll(tasks);
+                    StateHasChanged();
+                });
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }, token);
+    }
+
+    private string GetApiDotClass() => _apiHealthy switch
+    {
+        true => "connected",
+        false => "",
+        null => "warn"
+    };
+
+    private string GetDbDotClass() => _dbHealthy switch
+    {
+        true => "connected",
+        false => "",
+        null => "warn"
+    };
+
+    private bool IsPipelineStageActive(string stage)
+    {
+        if (_latestEvent is null) return false;
+        return stage switch
+        {
+            "api" or "queue" => string.Equals(_latestEvent.NewStatus, "Pending", StringComparison.OrdinalIgnoreCase),
+            "worker" => string.Equals(_latestEvent.NewStatus, "Processing", StringComparison.OrdinalIgnoreCase),
+            "signalr" => string.Equals(_latestEvent.NewStatus, "Completed", StringComparison.OrdinalIgnoreCase)
+                         || string.Equals(_latestEvent.NewStatus, "Failed", StringComparison.OrdinalIgnoreCase),
+            _ => false
+        };
+    }
+
+    private static string ShortWorkerName(string workerId)
+        => workerId.Length > 14 ? $"{workerId[..12]}…" : workerId;
+
+    private bool TryParseSearchGuid(out Guid orderId)
+        => Guid.TryParse(_searchKeyword.Trim(), out orderId);
+
+    private void ToggleConfigDrawer() => _showConfigDrawer = !_showConfigDrawer;
+
+    private void SelectSection(string section)
+    {
+        _activeSection = section;
+    }
+
+    private string GetSectionTitle() => _activeSection switch
+    {
+        "create" => "Tạo đơn hàng mới",
+        "products" => "Kho sản phẩm",
+        "system" => "Kiến trúc & Giám sát phân tán",
+        _ => "Trung tâm đơn hàng"
+    };
+
+    private string GetSectionSubtitle() => _activeSection switch
+    {
+        "create" => "Gửi đơn POST /orders & theo dõi Pending → Processing → Completed/Failed",
+        "products" => "Danh mục sản phẩm, tồn kho thực tế và nhập kho cho Worker",
+        "system" => "Kiến trúc phân tán, phân tải Worker, Dead-Letter Queue và SignalR",
+        _ => "Xử lý đơn hàng bất đồng bộ qua RabbitMQ & thông báo realtime"
+    };
+
+    private void ClearCreateResult()
+    {
+        _createResultMessage = null;
+        _createdOrderIdForAlert = null;
+        _createdOrderReplay = false;
+    }
+
+    private static string GetInitials(string? fullName, string? username)
+    {
+        var source = string.IsNullOrWhiteSpace(fullName) ? (username ?? "U") : fullName.Trim();
+        var parts = source.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length >= 2)
+        {
+            return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[^1][0])}";
+        }
+        return source.Length >= 2
+            ? source[..2].ToUpperInvariant()
+            : source.ToUpperInvariant();
+    }
+
+    private async Task ViewOrderFromOtherTabAsync(Guid orderId)
+    {
+        _activeSection = "orders";
+        await ViewDetailAsync(orderId);
+    }
+
+    private async Task SetStatusFilterAsync(string status)
+    {
+        _statusFilter = status;
+        _currentPage = 1;
+        await LoadOrdersAsync();
+    }
+
+    private async Task ApplyConfigAndReconnectAsync()
+    {
+        Session.SetApiBaseUrl(_configApiUrl, _configHubPath);
+        _configApiUrl = Session.ApiBaseUrl;
+        _configHubPath = Session.HubPath;
+        await ReconnectAllAsync();
+    }
+
+    private async Task ResetConfigAsync()
+    {
+        Session.ResetConfig();
+        _configApiUrl = Session.ApiBaseUrl;
+        _configHubPath = Session.HubPath;
+        await ReconnectAllAsync();
+    }
+
+    private async Task ReconnectAllAsync()
+    {
+        var tasks = new List<Task> { CheckHealthAsync(), LoadProductsAsync() };
+        if (Session.IsAuthenticated)
+        {
+            tasks.Add(LoadOrdersAsync());
+            tasks.Add(LoadMetricsAsync());
+            if (Session.IsAdmin)
+            {
+                tasks.Add(LoadDlqAsync());
+            }
+        }
+        await Task.WhenAll(tasks);
+    }
+
+    private async Task CheckHealthAsync()
+    {
+        var result = await Api.CheckOrderApiHealthAsync(_lifecycleCts.Token);
+        if (result.Success && result.Data is { IsHealthy: true })
+        {
+            _apiHealthy = true;
+            _apiHealthText = "Order API: Sẵn sàng";
+            _dbHealthy = string.Equals(result.Data.Database, "Connected", StringComparison.OrdinalIgnoreCase);
+            _dbHealthText = _dbHealthy == true ? "Sẵn sàng" : result.Data.Database;
+        }
+        else if (result.StatusCode > 0)
+        {
+            _apiHealthy = false;
+            _apiHealthText = $"Order API: Lỗi ({result.StatusCode})";
+            _dbHealthy = false;
+            _dbHealthText = result.Data?.Database ?? "Lỗi";
+        }
+        else
+        {
+            _apiHealthy = false;
+            _apiHealthText = "Order API: Chưa kết nối";
+            _dbHealthy = false;
+            _dbHealthText = "Mất kết nối";
+        }
+    }
+
+    private void OpenAuthModal(string tab)
+    {
+        _authModalTab = tab;
+        _showAuthModal = true;
+    }
+
+    private void CloseAuthModal() => _showAuthModal = false;
+
+    private async Task HandleAuthenticatedAsync(string successMessage)
+    {
+        _showAuthModal = false;
+        SetCreateResult(successMessage, isError: false);
+        await RefreshAuthenticatedViewsAsync();
+    }
+
+    private async Task QuickLoginAsync(string username, string password)
+    {
+        _isAuthBusy = true;
+        try
+        {
+            var result = await Api.LoginAsync(new LoginRequest(username, password), _lifecycleCts.Token);
+            if (!result.Success || result.Data is null)
+            {
+                SetCreateResult($"Đăng nhập thất bại: {result.ErrorMessage ?? $"HTTP {result.StatusCode}"}", isError: true);
+                return;
+            }
+
+            Session.SetSession(result.Data);
+            _showAuthModal = false;
+            SetCreateResult($"Đã đăng nhập tài khoản {result.Data.User.Username} ({result.Data.User.Role}).", isError: false);
+            await RefreshAuthenticatedViewsAsync();
+        }
+        finally
+        {
+            _isAuthBusy = false;
+        }
+    }
+
+    private async Task LogoutAsync()
+    {
+        Session.ClearSession();
+        ResetSessionUiState();
+        await LoadProductsAsync();
+    }
+
+    private void ResetSessionUiState()
+    {
+        _orders = [];
+        _ordersLoadError = null;
+        _totalOrdersCount = 0;
+        _currentPage = 1;
+        _totalPages = 1;
+        _metrics = null;
+        _dlqItems = [];
+        _dlqError = null;
+        _dlqLoaded = false;
+        _createResultMessage = null;
+        _createdOrderIdForAlert = null;
+        _createdOrderReplay = false;
+        _catalogFeedbackMessage = null;
+        _selectedOrder = null;
+        _editingOrder = null;
+        _confirmDeleteOrderId = null;
+        _subscribedOrderId = null;
+        _filterFeedToSubscribed = false;
+    }
+
+    private async Task RefreshAuthenticatedViewsAsync()
+    {
+        var tasks = new List<Task>
+        {
+            LoadOrdersAsync(),
+            LoadMetricsAsync(),
+            LoadProductsAsync()
+        };
+
+        if (Session.IsAdmin)
+        {
+            tasks.Add(LoadDlqAsync());
+        }
+        else
+        {
+            _dlqItems = [];
+            _dlqError = null;
+            _dlqLoaded = false;
+        }
+
+        await Task.WhenAll(tasks);
+    }
+
+    private async Task<bool> HandleUnauthorizedAsync(int statusCode)
+    {
+        if (statusCode == 401 && Session.IsAuthenticated)
+        {
+            Session.ClearSession();
+            ResetSessionUiState();
+            await LoadProductsAsync();
+            return true;
+        }
+        return false;
+    }
+
+    private string GetDistributionPercent(int count)
+    {
+        var total = _metrics?.TotalOrders ?? 0;
+        if (total <= 0) return "0";
+        return ((count * 100.0) / total).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private async Task LoadProductsAsync()
+    {
+        var result = await Api.GetProductsAsync(_lifecycleCts.Token);
+        _productsLoading = false;
+        if (result.Success && result.Data is not null)
+        {
+            _products = result.Data;
+        }
+    }
+
+    private void AddCatalogProductInline(ProductResponse product)
+    {
+        var existing = _draftItems.FirstOrDefault(i =>
+            string.Equals(i.ProductName.Trim(), product.Name, StringComparison.OrdinalIgnoreCase));
+
+        if (existing is not null)
+        {
+            existing.Quantity += 1;
+        }
+        else
+        {
+            if (_draftItems.Count == 1 && string.IsNullOrWhiteSpace(_draftItems[0].ProductName))
+            {
+                _draftItems[0].ProductName = product.Name;
+                _draftItems[0].Quantity = 1;
+                _draftItems[0].UnitPrice = product.UnitPrice;
+            }
+            else
+            {
+                _draftItems.Add(new OrderItemDraft
+                {
+                    ProductName = product.Name,
+                    Quantity = 1,
+                    UnitPrice = product.UnitPrice
+                });
+            }
+        }
+    }
+
+    private void UseCatalogProduct(ProductResponse product)
+    {
+        var existing = _draftItems.FirstOrDefault(i =>
+            string.Equals(i.ProductName.Trim(), product.Name, StringComparison.OrdinalIgnoreCase));
+
+        if (existing is not null)
+        {
+            existing.Quantity += 1;
+        }
+        else
+        {
+            _draftItems =
+            [
+                new OrderItemDraft
+                {
+                    ProductName = product.Name,
+                    Quantity = 1,
+                    UnitPrice = product.UnitPrice
+                }
+            ];
+        }
+
+        _catalogFeedbackIsError = false;
+        _catalogFeedbackMessage = $"Đã chọn {product.Name} vào đơn hàng mới.";
+        _activeSection = "create";
+    }
+
+    private async Task RestockProductAsync(ProductResponse product, int quantity)
+    {
+        if (!Session.IsAuthenticated)
+        {
+            _catalogFeedbackIsError = true;
+            _catalogFeedbackMessage = "Bạn chưa đăng nhập. Hãy bấm Demo Admin hoặc đăng nhập tài khoản Admin để nhập kho.";
+            OpenAuthModal("login");
+            return;
+        }
+
+        if (!Session.IsAdmin)
+        {
+            _catalogFeedbackIsError = true;
+            _catalogFeedbackMessage = "Tài khoản Customer không có quyền nhập kho (chỉ Admin mới được phép).";
+            return;
+        }
+
+        var result = await Api.RestockProductAsync(product.Id, quantity, _lifecycleCts.Token);
+        if (await HandleUnauthorizedAsync(result.StatusCode)) return;
+
+        if (result.Success && result.Data is not null)
+        {
+            await LoadProductsAsync();
+            _catalogFeedbackIsError = false;
+            _catalogFeedbackMessage = $"Đã nhập thêm +{quantity} cho {result.Data.Name} (Tồn mới: {result.Data.StockQuantity}).";
+        }
+        else if (result.StatusCode is 401 or 403)
+        {
+            _catalogFeedbackIsError = true;
+            _catalogFeedbackMessage = "Chỉ tài khoản Admin mới có quyền nhập kho.";
+        }
+        else
+        {
+            _catalogFeedbackIsError = true;
+            _catalogFeedbackMessage = $"Không thể nhập kho ({result.StatusCode}): {result.ErrorMessage}";
+        }
+    }
+
+    private void AddDraftItem() => _draftItems.Add(new OrderItemDraft());
+
+    private void RemoveDraftItem(OrderItemDraft item)
+    {
+        if (_draftItems.Count > 1)
+        {
+            _draftItems.Remove(item);
+        }
+    }
+
+    private void GenerateIdempotencyKey()
+    {
+        _idempotencyKey = $"idem-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds():x}-{Guid.NewGuid().ToString("N")[..6]}";
+    }
+
+    private List<CreateOrderItemRequest> CollectValidDraftItems() => _draftItems
+        .Where(i => !string.IsNullOrWhiteSpace(i.ProductName))
+        .Select(i => new CreateOrderItemRequest(i.ProductName.Trim(), i.Quantity, i.UnitPrice))
+        .ToList();
+
+    private void SetCreateResult(string message, bool isError, Guid? orderId = null, bool isReplay = false)
+    {
+        _createResultMessage = message;
+        _createResultIsError = isError;
+        _createdOrderIdForAlert = orderId;
+        _createdOrderReplay = isReplay;
+    }
+
+    private async Task CreateOrderAsync()
+    {
+        if (!Session.IsAuthenticated)
+        {
+            SetCreateResult("Bạn chưa đăng nhập. Vui lòng bấm Demo Admin hoặc Demo Customer ở thanh trên cùng trước khi gửi đơn.", isError: true);
+            OpenAuthModal("login");
+            return;
+        }
+
+        var customerName = _customerName.Trim();
+        var customerEmail = string.IsNullOrWhiteSpace(_customerEmail) ? null : _customerEmail.Trim();
+        var idempotencyKey = string.IsNullOrWhiteSpace(_idempotencyKey) ? null : _idempotencyKey.Trim();
+        var items = CollectValidDraftItems();
+
+        if (string.IsNullOrEmpty(customerName))
+        {
+            SetCreateResult("Vui lòng nhập tên khách hàng.", isError: true);
+            return;
+        }
+        if (items.Count == 0)
+        {
+            SetCreateResult("Vui lòng nhập ít nhất 1 sản phẩm hợp lệ.", isError: true);
+            return;
+        }
+
+        _isSubmittingOrder = true;
+        try
+        {
+            var result = await Api.CreateOrderAsync(
+                new CreateOrderRequest(customerName, customerEmail, items),
+                idempotencyKey,
+                cancellationToken: _lifecycleCts.Token);
+
+            if (await HandleUnauthorizedAsync(result.StatusCode)) return;
+
+            if (!result.Success || result.Data is null)
+            {
+                SetCreateResult($"Lỗi tạo đơn ({result.StatusCode}): {result.ErrorMessage ?? "Không rõ lỗi"}", isError: true);
+                return;
+            }
+
+            var outcome = result.Data;
+            _trackedOrderId = outcome.Order.Id;
+            _trackedOrderCustomer = outcome.Order.CustomerName;
+            _trackedOrderTotal = outcome.Order.TotalAmount;
+            _trackedOrderStatus = outcome.Order.Status;
+            _trackedOrderWorker = outcome.Order.ProcessedByWorker;
+            _trackedOrderDurationMs = outcome.Order.ProcessingDurationMs;
+            _trackedOrderNote = outcome.Order.FailureReason ?? outcome.Order.StatusNote;
+
+            SetCreateResult(
+                $"— Trạng thái: {outcome.Order.Status} · Trace: {outcome.CorrelationId ?? outcome.Order.CorrelationId ?? "-"}",
+                isError: false,
+                orderId: outcome.Order.Id,
+                isReplay: outcome.IsIdempotentReplay);
+
+            _subscribedOrderId = outcome.Order.Id;
+            await Task.WhenAll(LoadOrdersAsync(), LoadMetricsAsync());
+        }
+        finally
+        {
+            _isSubmittingOrder = false;
+        }
+    }
+
+    private async Task TestIdempotencyDuplicateAsync()
+    {
+        if (!Session.IsAuthenticated)
+        {
+            SetCreateResult("Bạn chưa đăng nhập. Vui lòng bấm Demo Admin hoặc Demo Customer trước khi gửi đơn.", isError: true);
+            OpenAuthModal("login");
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_idempotencyKey))
+        {
+            GenerateIdempotencyKey();
+        }
+
+        var key = _idempotencyKey.Trim();
+        var customerName = string.IsNullOrWhiteSpace(_customerName) ? "Khách hàng Idempotent" : _customerName.Trim();
+        var customerEmail = string.IsNullOrWhiteSpace(_customerEmail) ? "idempotent@example.com" : _customerEmail.Trim();
+        var items = CollectValidDraftItems();
+
+        if (items.Count == 0)
+        {
+            SetCreateResult("Cần ít nhất 1 sản phẩm để test Idempotency.", isError: true);
+            return;
+        }
+
+        _isSubmittingOrder = true;
+        try
+        {
+            var payload = new CreateOrderRequest(customerName, customerEmail, items);
+            var first = await Api.CreateOrderAsync(payload, key, cancellationToken: _lifecycleCts.Token);
+            if (await HandleUnauthorizedAsync(first.StatusCode)) return;
+
+            var second = await Api.CreateOrderAsync(payload, key, cancellationToken: _lifecycleCts.Token);
+            if (await HandleUnauthorizedAsync(second.StatusCode)) return;
+
+            if (!first.Success || !second.Success || first.Data is null || second.Data is null)
+            {
+                var failed = !first.Success ? first : second;
+                SetCreateResult($"Test Idempotency thất bại ({failed.StatusCode}): {failed.ErrorMessage}", isError: true);
+                return;
+            }
+
+            var sameId = first.Data.Order.Id == second.Data.Order.Id;
+            SetCreateResult(
+                $"Idempotency Test ({key}): Lần 1 → HTTP {first.StatusCode} ({OrderUiHelpers.ShortId(first.Data.Order.Id)}) | Lần 2 → HTTP {second.StatusCode} (Replay={second.Data.IsIdempotentReplay}) · {(sameId ? "Không tạo trùng đơn" : "Lỗi")}",
+                isError: !sameId);
+
+            await Task.WhenAll(LoadOrdersAsync(), LoadMetricsAsync());
+        }
+        finally
+        {
+            _isSubmittingOrder = false;
+        }
+    }
+
+    private async Task CreateValidPresetOrderAsync()
+    {
+        _customerName = "Nguyễn Văn An";
+        _customerEmail = "nguyenvanan@example.com";
+        _idempotencyKey = string.Empty;
+        _draftItems =
+        [
+            new OrderItemDraft { ProductName = "Laptop Dell XPS 15", Quantity = 1, UnitPrice = 32000000m },
+            new OrderItemDraft { ProductName = "Chuột Logitech MX Master 3S", Quantity = 1, UnitPrice = 2450000m }
+        ];
+        await CreateOrderAsync();
+    }
+
+    private async Task CreateFailPresetOrderAsync()
+    {
+        _customerName = "Trần Thị Bình";
+        _customerEmail = "tranthibinh@example.com";
+        _idempotencyKey = string.Empty;
+        _draftItems =
+        [
+            new OrderItemDraft { ProductName = "Card đồ họa RTX 5090 (Hết hàng)", Quantity = 1, UnitPrice = 65000000m }
+        ];
+        await CreateOrderAsync();
+    }
+
+    private async Task CreateBatchStressTestAsync()
+    {
+        if (!Session.IsAuthenticated)
+        {
+            SetCreateResult("Bạn chưa đăng nhập. Vui lòng bấm Demo Admin hoặc Demo Customer trước khi chạy Stress Test.", isError: true);
+            OpenAuthModal("login");
+            return;
+        }
+
+        _isBatchSubmitting = true;
+        try
+        {
+            var samples = Enumerable.Range(0, 10).Select(idx => new CreateOrderRequest(
+                $"Stress Customer #{idx + 1}",
+                $"stress{idx + 1}@demo.local",
+                [
+                    idx == 9
+                        ? new CreateOrderItemRequest("Card đồ họa RTX 5090 (Hết hàng)", 1, 65000000m)
+                        : new CreateOrderItemRequest("Chuột Logitech MX Master 3S", 1, 2450000m)
+                ])).ToList();
+
+            var result = await Api.CreateBatchOrdersAsync(new BatchCreateOrderRequest(samples), _lifecycleCts.Token);
+            if (await HandleUnauthorizedAsync(result.StatusCode)) return;
+
+            if (!result.Success || result.Data is null)
+            {
+                SetCreateResult($"Stress Test lỗi ({result.StatusCode}): {result.ErrorMessage}", isError: true);
+                return;
+            }
+
+            SetCreateResult($"Đã đẩy hàng loạt {result.Data.Count} đơn vào RabbitMQ (9 đơn hợp lệ + 1 đơn hết hàng). Quan sát SignalR & phân tải Worker!", isError: false);
+            await Task.WhenAll(LoadOrdersAsync(), LoadMetricsAsync());
+        }
+        finally
+        {
+            _isBatchSubmitting = false;
+        }
+    }
+
+    private IEnumerable<OrderStatusChangedEvent> GetVisibleFeedEvents()
+        => _filterFeedToSubscribed && _subscribedOrderId.HasValue
+            ? _feedEvents.Where(e => e.OrderId == _subscribedOrderId.Value)
+            : _feedEvents;
+
+    private void ClearFeed()
+    {
+        _feedEvents.Clear();
+        _latestEvent = null;
+        _eventCounter = 0;
+        _feedCleared = true;
+    }
+
+    private void ToggleSubscribeOrder(Guid orderId)
+    {
+        if (_subscribedOrderId == orderId)
+        {
+            UnsubscribeCurrentOrder();
+        }
+        else
+        {
+            _subscribedOrderId = orderId;
+        }
+    }
+
+    private void UnsubscribeCurrentOrder()
+    {
+        _subscribedOrderId = null;
+        _filterFeedToSubscribed = false;
+    }
+
+    private void ToggleFeedFilter() => _filterFeedToSubscribed = !_filterFeedToSubscribed;
+
+    private async Task HandleSearchInputAfterAsync()
+    {
+        _searchDebounceCts?.Cancel();
+        _searchDebounceCts?.Dispose();
+        _searchDebounceCts = CancellationTokenSource.CreateLinkedTokenSource(_lifecycleCts.Token);
+        var token = _searchDebounceCts.Token;
+
+        try
+        {
+            await Task.Delay(250, token);
+            _currentPage = 1;
+            await LoadOrdersAsync();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task ResetPageAndLoadAsync()
+    {
+        _currentPage = 1;
+        await LoadOrdersAsync();
+    }
+
+    private async Task ChangePageAsync(int delta)
+    {
+        var next = _currentPage + delta;
+        if (next < 1 || next > _totalPages) return;
+        _currentPage = next;
+        await LoadOrdersAsync();
+    }
+
+    private async Task LoadOrdersAsync(bool hasRetriedClampedPage = false)
+    {
+        if (!Session.IsAuthenticated)
+        {
+            _orders = [];
+            _totalOrdersCount = 0;
+            _currentPage = 1;
+            _totalPages = 1;
+            _ordersLoadError = null;
+            return;
+        }
+
+        var result = await Api.GetOrdersAsync(
+            status: string.IsNullOrWhiteSpace(_statusFilter) ? null : _statusFilter,
+            customer: string.IsNullOrWhiteSpace(_searchKeyword) ? null : _searchKeyword.Trim(),
+            page: _currentPage,
+            pageSize: PageSize,
+            sort: _sortFilter,
+            cancellationToken: _lifecycleCts.Token);
+
+        if (await HandleUnauthorizedAsync(result.StatusCode)) return;
+
+        if (!result.Success || result.Data is null)
+        {
+            if (result.StatusCode == 401)
+            {
+                _ordersLoadError = "Phiên đăng nhập đã hết hạn hoặc chưa đăng nhập. Vui lòng đăng nhập lại.";
+            }
+            else
+            {
+                _ordersLoadError = $"Không thể tải danh sách đơn hàng từ {Session.ApiBaseUrl}: {result.ErrorMessage ?? $"HTTP {result.StatusCode}"}";
+                _apiHealthy = false;
+                _apiHealthText = "Order API: Chưa kết nối";
+            }
+            return;
+        }
+
+        _ordersLoadError = null;
+        _totalOrdersCount = Math.Max(0, result.Data.TotalCount);
+        _totalPages = Math.Max(1, result.Data.TotalPages);
+
+        if (!hasRetriedClampedPage && (_currentPage > _totalPages || (result.Data.Orders.Count == 0 && _totalOrdersCount > 0 && _currentPage > 1)))
+        {
+            _currentPage = _totalPages;
+            await LoadOrdersAsync(hasRetriedClampedPage: true);
+            return;
+        }
+
+        if (_currentPage > _totalPages) _currentPage = _totalPages;
+
+        _orders = result.Data.Orders;
+        _apiHealthy = true;
+        _apiHealthText = "Order API: Sẵn sàng";
+    }
+
+    private async Task LoadMetricsAsync()
+    {
+        if (!Session.IsAuthenticated) return;
+
+        var result = await Api.GetMetricsAsync(_lifecycleCts.Token);
+        if (await HandleUnauthorizedAsync(result.StatusCode)) return;
+
+        if (result.Success && result.Data is not null)
+        {
+            _metrics = result.Data;
+        }
+    }
+
+    private async Task CancelOrderAsync(Guid id)
+    {
+        var result = await Api.CancelOrderAsync(id, _lifecycleCts.Token);
+        if (await HandleUnauthorizedAsync(result.StatusCode)) return;
+
+        if (!result.Success)
+        {
+            SetCreateResult($"Không thể hủy đơn: {result.ErrorMessage ?? $"HTTP {result.StatusCode}"}", isError: true);
+            return;
+        }
+
+        await Task.WhenAll(LoadOrdersAsync(), LoadMetricsAsync());
+        if (_selectedOrder?.Id == id)
+        {
+            await ViewDetailAsync(id);
+        }
+    }
+
+    private async Task RetryOrderAsync(Guid id)
+    {
+        var result = await Api.RetryOrderAsync(id, _lifecycleCts.Token);
+        if (await HandleUnauthorizedAsync(result.StatusCode)) return;
+
+        if (!result.Success)
+        {
+            SetCreateResult($"Không thể chạy lại đơn: {result.ErrorMessage ?? $"HTTP {result.StatusCode}"}", isError: true);
+            return;
+        }
+
+        _subscribedOrderId = id;
+        await Task.WhenAll(LoadOrdersAsync(), LoadMetricsAsync());
+        if (_selectedOrder?.Id == id)
+        {
+            await ViewDetailAsync(id);
+        }
+    }
+
+    private void OpenEditModal(OrderResponse order) => _editingOrder = order;
+
+    private void CloseEditModal() => _editingOrder = null;
+
+    private async Task HandleOrderEditedAsync(OrderResponse updatedOrder)
+    {
+        _editingOrder = null;
+        SetCreateResult($"Đã cập nhật đơn {updatedOrder.Id} thành công.", isError: false);
+        await Task.WhenAll(LoadOrdersAsync(), LoadMetricsAsync());
+        if (_selectedOrder?.Id == updatedOrder.Id)
+        {
+            _selectedOrder = updatedOrder;
+        }
+    }
+
+    private void RequestDeleteOrder(Guid id) => _confirmDeleteOrderId = id;
+
+    private void CancelDeletePrompt() => _confirmDeleteOrderId = null;
+
+    private async Task ConfirmDeleteOrderAsync()
+    {
+        if (!_confirmDeleteOrderId.HasValue) return;
+        var id = _confirmDeleteOrderId.Value;
+        _confirmDeleteOrderId = null;
+
+        var result = await Api.DeleteOrderAsync(id, _lifecycleCts.Token);
+        if (await HandleUnauthorizedAsync(result.StatusCode)) return;
+
+        if (!result.Success)
+        {
+            SetCreateResult($"Không thể xóa đơn: {result.ErrorMessage ?? $"HTTP {result.StatusCode}"}", isError: true);
+            return;
+        }
+
+        SetCreateResult($"Đã xóa đơn {id}.", isError: false);
+        if (_selectedOrder?.Id == id)
+        {
+            _selectedOrder = null;
+        }
+        if (_subscribedOrderId == id)
+        {
+            UnsubscribeCurrentOrder();
+        }
+
+        await Task.WhenAll(LoadOrdersAsync(), LoadMetricsAsync());
+    }
+
+    private async Task ViewDetailAsync(Guid id)
+    {
+        var result = await Api.GetOrderByIdAsync(id, _lifecycleCts.Token);
+        if (await HandleUnauthorizedAsync(result.StatusCode)) return;
+
+        if (!result.Success || result.Data is null)
+        {
+            if (result.StatusCode == 403)
+            {
+                SetCreateResult($"Bạn không có quyền xem chi tiết đơn {id} (HTTP 403).", isError: true);
+            }
+            else if (result.StatusCode == 404)
+            {
+                SetCreateResult($"Không tìm thấy chi tiết đơn {id} (HTTP 404).", isError: true);
+            }
+            else
+            {
+                SetCreateResult($"Không thể tải chi tiết đơn {id} ({result.StatusCode}): {result.ErrorMessage}", isError: true);
+            }
+            return;
+        }
+
+        _selectedOrder = result.Data;
+    }
+
+    private Task RefreshSelectedOrderAsync(Guid id) => ViewDetailAsync(id);
+
+    private void CloseDetail() => _selectedOrder = null;
+
+    private async Task LoadDlqAsync()
+    {
+        if (!Session.IsAdmin) return;
+
+        var result = await Api.GetDlqAsync(cancellationToken: _lifecycleCts.Token);
+        if (await HandleUnauthorizedAsync(result.StatusCode)) return;
+
+        _dlqLoaded = true;
+        if (!result.Success || result.Data is null)
+        {
+            _dlqError = $"Không thể kiểm tra DLQ (HTTP {result.StatusCode}): {result.ErrorMessage}";
+            return;
+        }
+
+        _dlqError = null;
+        _dlqItems = result.Data;
+    }
+
+    private async Task SimulatePoisonMessageAsync()
+    {
+        var result = await Api.SimulatePoisonAsync(_lifecycleCts.Token);
+        if (await HandleUnauthorizedAsync(result.StatusCode)) return;
+
+        if (!result.Success)
+        {
+            SetCreateResult($"Không thể giả lập Poison Message ({result.StatusCode}): {result.ErrorMessage}", isError: true);
+            return;
+        }
+
+        SetCreateResult("Đã gửi Poison Message vào queue chính. Worker sẽ đẩy sang order.process.dlq.", isError: false);
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(600, _lifecycleCts.Token);
+                await InvokeAsync(async () =>
+                {
+                    if (_disposed) return;
+                    await LoadDlqAsync();
+                    StateHasChanged();
+                });
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }, _lifecycleCts.Token);
+    }
+
+    private async Task ReplayDlqAsync()
+    {
+        var result = await Api.ReplayDlqAsync(_lifecycleCts.Token);
+        if (await HandleUnauthorizedAsync(result.StatusCode)) return;
+
+        if (!result.Success)
+        {
+            SetCreateResult($"Không thể replay DLQ ({result.StatusCode}): {result.ErrorMessage}", isError: true);
+            return;
+        }
+
+        SetCreateResult($"Đã replay {result.Data} message hợp lệ từ DLQ về queue xử lý chính.", isError: false);
+        await LoadDlqAsync();
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Consumer.StatusEventReceived -= HandleStatusEventReceived;
+        Session.OnChange -= HandleSessionChanged;
+        _refreshDebounceCts?.Cancel();
+        _refreshDebounceCts?.Dispose();
+        _searchDebounceCts?.Cancel();
+        _searchDebounceCts?.Dispose();
+        _lifecycleCts.Cancel();
+        _lifecycleCts.Dispose();
+    }
+}
