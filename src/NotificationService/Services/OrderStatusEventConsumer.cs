@@ -17,6 +17,22 @@ public class OrderStatusEventConsumer : BackgroundService
 
     private IConnection? _connection;
     private IModel? _channel;
+    private long _messagesBroadcasted;
+
+    public bool IsConnected
+    {
+        get
+        {
+            lock (_channelSync)
+            {
+                return _connection is { IsOpen: true } && _channel is { IsOpen: true };
+            }
+        }
+    }
+
+    public DateTime? LastConnectedAt { get; private set; }
+    public string? LastError { get; private set; }
+    public long MessagesBroadcasted => Interlocked.Read(ref _messagesBroadcasted);
 
     public OrderStatusEventConsumer(
         IHubContext<OrderNotificationHub> hubContext,
@@ -30,76 +46,238 @@ public class OrderStatusEventConsumer : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _connection = RabbitMqHelper.ConnectWithRetry(_rabbitOptions, _logger, stoppingToken);
-        _channel = _connection.CreateModel();
-        RabbitMqHelper.DeclareTopology(_channel);
-        _channel.BasicQos(prefetchSize: 0, prefetchCount: 10, global: false);
+        // Yield immediately so Kestrel starts serving /health, SignalR Hub, and Dashboard
+        // even if RabbitMQ is still starting up on Windows.
+        await Task.Yield();
 
-        var consumer = new AsyncEventingBasicConsumer(_channel);
-        consumer.Received += async (_, ea) =>
+        while (!stoppingToken.IsCancellationRequested)
         {
+            using var reconnectCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             try
             {
-                var statusEvent = RabbitMqHelper.DeserializeJson<OrderStatusChangedEvent>(ea.Body);
-                if (statusEvent is not null)
-                {
-                    await _hubContext.Clients.All.SendAsync(
-                        "OrderStatusChanged",
-                        statusEvent,
-                        stoppingToken);
+                CleanupRabbitMq();
 
-                    await _hubContext.Clients
-                        .Group(OrderNotificationHub.GetOrderGroupName(statusEvent.OrderId.ToString()))
-                        .SendAsync("SubscribedOrderStatusChanged", statusEvent, stoppingToken);
+                var connection = await RabbitMqHelper.ConnectWithRetryAsync(
+                    _rabbitOptions,
+                    _logger,
+                    clientProvidedName: "NotificationService",
+                    cancellationToken: stoppingToken);
 
-                    _logger.LogInformation(
-                        "Broadcasted SignalR notification for order {OrderId}: {Previous} -> {New}",
-                        statusEvent.OrderId,
-                        statusEvent.PreviousStatus,
-                        statusEvent.NewStatus);
-                }
+                var channel = connection.CreateModel();
+                RabbitMqHelper.DeclareTopology(channel);
+                channel.BasicQos(prefetchSize: 0, prefetchCount: 10, global: false);
 
                 lock (_channelSync)
                 {
-                    if (_channel.IsOpen)
-                    {
-                        _channel.BasicAck(ea.DeliveryTag, multiple: false);
-                    }
+                    _connection = connection;
+                    _channel = channel;
                 }
+
+                LastConnectedAt = DateTime.UtcNow;
+                LastError = null;
+
+                connection.ConnectionShutdown += (_, args) =>
+                {
+                    LastError = $"RabbitMQ connection closed: {args.ReplyText} (code {args.ReplyCode})";
+                    if (!stoppingToken.IsCancellationRequested)
+                    {
+                        _logger.LogWarning(
+                            "RabbitMQ connection shutdown: {ReplyText} (code {ReplyCode}). Waiting for recovery...",
+                            args.ReplyText,
+                            args.ReplyCode);
+                    }
+                };
+
+                if (connection is IAutorecoveringConnection autoConnection)
+                {
+                    autoConnection.RecoverySucceeded += (_, _) =>
+                    {
+                        LastConnectedAt = DateTime.UtcNow;
+                        LastError = null;
+                        _logger.LogInformation("RabbitMQ connection recovered successfully.");
+                    };
+
+                    autoConnection.ConnectionRecoveryError += (_, args) =>
+                    {
+                        LastError = args.Exception.Message;
+                        _logger.LogWarning(args.Exception, "RabbitMQ automatic recovery attempt failed. Retrying...");
+                    };
+                }
+
+                channel.ModelShutdown += (_, args) =>
+                {
+                    if (!stoppingToken.IsCancellationRequested && connection.IsOpen)
+                    {
+                        LastError = $"RabbitMQ channel closed: {args.ReplyText} (code {args.ReplyCode})";
+                        _logger.LogWarning(
+                            "RabbitMQ channel shutdown while connection open: {ReplyText}. Triggering reconnect...",
+                            args.ReplyText);
+                        TryCancel(reconnectCts);
+                    }
+                };
+
+                var consumer = new AsyncEventingBasicConsumer(channel);
+                consumer.ConsumerCancelled += (_, _) =>
+                {
+                    if (!stoppingToken.IsCancellationRequested)
+                    {
+                        LastError = "RabbitMQ consumer was cancelled by broker.";
+                        _logger.LogWarning("RabbitMQ consumer cancelled by broker. Triggering reconnect...");
+                        TryCancel(reconnectCts);
+                    }
+                    return Task.CompletedTask;
+                };
+
+                consumer.Received += async (_, ea) =>
+                {
+                    try
+                    {
+                        var statusEvent = RabbitMqHelper.DeserializeJson<OrderStatusChangedEvent>(ea.Body);
+                        if (statusEvent is null)
+                        {
+                            _logger.LogWarning("Received null or invalid OrderStatusChangedEvent payload. Discarding.");
+                        }
+                        else
+                        {
+                            await _hubContext.Clients.All.SendAsync(
+                                "OrderStatusChanged",
+                                statusEvent,
+                                stoppingToken);
+
+                            var orderGroup = OrderNotificationHub.GetOrderGroupName(statusEvent.OrderId.ToString());
+                            await _hubContext.Clients
+                                .Group(orderGroup)
+                                .SendAsync("SubscribedOrderStatusChanged", statusEvent, stoppingToken);
+
+                            Interlocked.Increment(ref _messagesBroadcasted);
+
+                            _logger.LogInformation(
+                                "Broadcasted SignalR notification for order {OrderId}: {Previous} -> {New}",
+                                statusEvent.OrderId,
+                                statusEvent.PreviousStatus,
+                                statusEvent.NewStatus);
+                        }
+
+                        lock (_channelSync)
+                        {
+                            if (_channel is { IsOpen: true })
+                            {
+                                _channel.BasicAck(ea.DeliveryTag, multiple: false);
+                            }
+                        }
+                    }
+                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                    {
+                        // Host shutting down
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Failed to process OrderStatusChangedEvent delivery {DeliveryTag}", ea.DeliveryTag);
+                        lock (_channelSync)
+                        {
+                            if (_channel is { IsOpen: true })
+                            {
+                                _channel.BasicNack(ea.DeliveryTag, multiple: false, requeue: !ea.Redelivered);
+                            }
+                        }
+                    }
+                };
+
+                channel.BasicConsume(
+                    queue: RabbitMqTopology.NotificationStatusQueue,
+                    autoAck: false,
+                    consumer: consumer);
+
+                _logger.LogInformation(
+                    "NotificationService is listening on queue '{Queue}'",
+                    RabbitMqTopology.NotificationStatusQueue);
+
+                await Task.Delay(Timeout.Infinite, reconnectCts.Token);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
-                // Host shutting down
+                break;
             }
-            catch (Exception ex)
+            catch (OperationCanceledException)
             {
-                _logger.LogError(ex, "Failed to process OrderStatusChangedEvent delivery {DeliveryTag}", ea.DeliveryTag);
-                lock (_channelSync)
-                {
-                    if (_channel.IsOpen)
-                    {
-                        _channel.BasicNack(ea.DeliveryTag, multiple: false, requeue: !ea.Redelivered);
-                    }
-                }
+                _logger.LogInformation("Reconnecting NotificationService RabbitMQ consumer in 3s...");
+                await DelaySafeAsync(TimeSpan.FromSeconds(3), stoppingToken);
             }
-        };
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            {
+                LastError = ex.Message;
+                _logger.LogError(ex, "RabbitMQ consumer encountered an error. Retrying in 3s...");
+                await DelaySafeAsync(TimeSpan.FromSeconds(3), stoppingToken);
+            }
+            finally
+            {
+                CleanupRabbitMq();
+            }
+        }
+    }
 
-        _channel.BasicConsume(
-            queue: RabbitMqTopology.NotificationStatusQueue,
-            autoAck: false,
-            consumer: consumer);
+    private static void TryCancel(CancellationTokenSource cts)
+    {
+        try
+        {
+            if (!cts.IsCancellationRequested)
+            {
+                cts.Cancel();
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            // Scope already exited
+        }
+    }
 
-        _logger.LogInformation(
-            "NotificationService is listening on queue '{Queue}'",
-            RabbitMqTopology.NotificationStatusQueue);
+    private static async Task DelaySafeAsync(TimeSpan delay, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Task.Delay(delay, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            // Host shutting down
+        }
+    }
 
-        await Task.Delay(Timeout.Infinite, stoppingToken);
+    private void CleanupRabbitMq()
+    {
+        lock (_channelSync)
+        {
+            try
+            {
+                _channel?.Dispose();
+            }
+            catch
+            {
+                // Ignore cleanup errors on already closed channel
+            }
+            finally
+            {
+                _channel = null;
+            }
+
+            try
+            {
+                _connection?.Dispose();
+            }
+            catch
+            {
+                // Ignore cleanup errors on already closed connection
+            }
+            finally
+            {
+                _connection = null;
+            }
+        }
     }
 
     public override void Dispose()
     {
-        _channel?.Dispose();
-        _connection?.Dispose();
+        CleanupRabbitMq();
         base.Dispose();
     }
 }

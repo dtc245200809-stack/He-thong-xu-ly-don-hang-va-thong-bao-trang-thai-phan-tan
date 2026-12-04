@@ -2,6 +2,7 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: order-postgres
+    restart: unless-stopped
     environment:
       POSTGRES_DB: order_system
       POSTGRES_USER: postgres
@@ -10,32 +11,43 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    networks:
+      - order-network
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d order_system"]
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 12
+      start_period: 10s
 
   rabbitmq:
     image: rabbitmq:3-management-alpine
     container_name: order-rabbitmq
+    restart: unless-stopped
     ports:
       - "5672:5672"
       - "15672:15672"
     environment:
       RABBITMQ_DEFAULT_USER: guest
       RABBITMQ_DEFAULT_PASS: guest
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - order-network
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 15
+      start_period: 15s
 
   order-api:
     build:
       context: .
       dockerfile: src/OrderApi/Dockerfile
     container_name: order-api
+    restart: unless-stopped
+    stop_grace_period: 10s
     depends_on:
       postgres:
         condition: service_healthy
@@ -43,19 +55,30 @@ services:
         condition: service_healthy
     environment:
       ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
       ConnectionStrings__OrderDb: Host=postgres;Port=5432;Database=order_system;Username=postgres;Password=postgres
       RabbitMq__HostName: rabbitmq
       RabbitMq__Port: 5672
       RabbitMq__UserName: guest
       RabbitMq__Password: guest
+      RabbitMq__VirtualHost: /
     ports:
       - "5001:8080"
+    networks:
+      - order-network
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n\" >&3 && grep -q \"200 OK\" <&3'"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
 
   order-worker:
     build:
       context: .
       dockerfile: src/OrderWorker/Dockerfile
-    container_name: order-worker
+    restart: unless-stopped
+    stop_grace_period: 10s
     depends_on:
       postgres:
         condition: service_healthy
@@ -68,25 +91,45 @@ services:
       RabbitMq__Port: 5672
       RabbitMq__UserName: guest
       RabbitMq__Password: guest
+      RabbitMq__VirtualHost: /
       Worker__ProcessingDelayMs: 2500
       Worker__SimulatedFailureRate: 0.0
+    networks:
+      - order-network
 
   notification-service:
     build:
       context: .
       dockerfile: src/NotificationService/Dockerfile
     container_name: notification-service
+    restart: unless-stopped
+    stop_grace_period: 10s
     depends_on:
       rabbitmq:
         condition: service_healthy
     environment:
       ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
       RabbitMq__HostName: rabbitmq
       RabbitMq__Port: 5672
       RabbitMq__UserName: guest
       RabbitMq__Password: guest
+      RabbitMq__VirtualHost: /
     ports:
       - "5002:8080"
+    networks:
+      - order-network
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n\" >&3 && grep -q \"200 OK\" <&3'"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+networks:
+  order-network:
+    driver: bridge
 
 volumes:
   postgres_data:
+  rabbitmq_data:

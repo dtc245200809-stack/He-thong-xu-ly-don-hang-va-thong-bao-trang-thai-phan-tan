@@ -1,60 +1,132 @@
+using System.Globalization;
 using System.Net.Http.Json;
+using System.Text;
 using Microsoft.AspNetCore.SignalR.Client;
 using Shared.Contracts;
 
-var orderApiBaseUrl = Environment.GetEnvironmentVariable("ORDER_API_URL") ?? "http://localhost:5001";
-var notificationHubUrl = Environment.GetEnvironmentVariable("NOTIFICATION_HUB_URL") ?? "http://localhost:5002/hubs/orders";
+try
+{
+    Console.InputEncoding = Encoding.UTF8;
+    Console.OutputEncoding = Encoding.UTF8;
+}
+catch
+{
+    // Ignore when console handle is redirected in non-interactive hosts
+}
 
-Console.WriteLine("=== Distributed Order System - C# Console Client ===");
-Console.WriteLine($"Order API:        {orderApiBaseUrl}");
-Console.WriteLine($"Notification Hub: {notificationHubUrl}");
+var (orderApiBaseUrl, notificationHubUrl, showHelp) = ParseArguments(args);
+if (showHelp)
+{
+    PrintUsage();
+    return;
+}
+
+using var shutdownCts = new CancellationTokenSource();
+Console.CancelKeyPress += (_, e) =>
+{
+    e.Cancel = true;
+    shutdownCts.Cancel();
+};
+
+var consoleLock = new object();
+var recentOrders = new List<OrderResponse>();
+var subState = new SubscriptionState();
+
+void WriteColored(string text, ConsoleColor color, bool newLine = true)
+{
+    lock (consoleLock)
+    {
+        var previous = Console.ForegroundColor;
+        Console.ForegroundColor = color;
+        if (newLine) Console.WriteLine(text);
+        else Console.Write(text);
+        Console.ForegroundColor = previous;
+    }
+}
+
+void WriteLineSafe(string text = "")
+{
+    lock (consoleLock)
+    {
+        Console.WriteLine(text);
+    }
+}
+
+WriteColored("=================================================================", ConsoleColor.Cyan);
+WriteColored("  HỆ THỐNG XỬ LÝ ĐƠN HÀNG PHÂN TÁN - WINDOWS CONSOLE CLIENT", ConsoleColor.Cyan);
+WriteColored("=================================================================", ConsoleColor.Cyan);
+WriteLineSafe($"Order API:        {orderApiBaseUrl}");
+WriteLineSafe($"Notification Hub: {notificationHubUrl}");
 
 await using var hubConnection = new HubConnectionBuilder()
     .WithUrl(notificationHubUrl)
-    .WithAutomaticReconnect()
+    .WithAutomaticReconnect(new ForeverRetryPolicy())
     .Build();
 
 hubConnection.On<OrderStatusChangedEvent>("OrderStatusChanged", evt =>
 {
-    Console.ForegroundColor = evt.NewStatus switch
-    {
-        "Pending" => ConsoleColor.Yellow,
-        "Processing" => ConsoleColor.Cyan,
-        "Completed" => ConsoleColor.Green,
-        "Failed" => ConsoleColor.Red,
-        _ => ConsoleColor.White
-    };
-    Console.WriteLine(
-        $"\n[SIGNALR {evt.OccurredAt:HH:mm:ss}] Order {evt.OrderId} ({evt.CustomerName}): {evt.PreviousStatus} -> {evt.NewStatus} | {evt.Note}");
-    Console.ResetColor();
+    PrintSignalREvent(evt, isGroupEvent: false);
 });
 
-try
+hubConnection.On<OrderStatusChangedEvent>("SubscribedOrderStatusChanged", evt =>
 {
-    await hubConnection.StartAsync();
-    Console.WriteLine("Connected to SignalR Notification Hub.");
+    PrintSignalREvent(evt, isGroupEvent: true);
+});
+
+hubConnection.Reconnecting += error =>
+{
+    WriteColored($"\n[SIGNALR] Mất kết nối ({error?.Message ?? "tạm thời"}). Đang tự động kết nối lại...", ConsoleColor.Yellow);
+    return Task.CompletedTask;
+};
+
+hubConnection.Reconnected += async connectionId =>
+{
+    WriteColored($"\n[SIGNALR] Đã kết nối lại thành công (ConnectionId: {connectionId}).", ConsoleColor.Green);
+    var orderToResubscribe = Volatile.Read(ref subState.OrderId);
+    if (!string.IsNullOrWhiteSpace(orderToResubscribe))
+    {
+        try
+        {
+            await hubConnection.InvokeAsync("SubscribeToOrder", orderToResubscribe, shutdownCts.Token);
+            WriteColored($"[SIGNALR] Đã tự động đăng ký lại theo dõi đơn {orderToResubscribe}.", ConsoleColor.DarkCyan);
+        }
+        catch
+        {
+            // Ignore transient resubscribe error
+        }
+    }
+};
+
+hubConnection.Closed += error =>
+{
+    if (!shutdownCts.IsCancellationRequested)
+    {
+        WriteColored($"\n[SIGNALR] Kết nối đã đóng: {error?.Message ?? "Ngắt kết nối"}.", ConsoleColor.Red);
+    }
+    return Task.CompletedTask;
+};
+
+var signalRConnected = await TryStartSignalRAsync(hubConnection, shutdownCts.Token);
+Task? backgroundConnectTask = null;
+if (!signalRConnected)
+{
+    WriteColored(
+        "Cảnh báo: Chưa kết nối được Notification Hub. Các lệnh REST API vẫn hoạt động và client sẽ tự động kết nối SignalR ở nền.",
+        ConsoleColor.Yellow);
+    backgroundConnectTask = ConnectSignalRInBackgroundAsync(hubConnection, shutdownCts.Token);
 }
-catch (Exception ex)
+
+using var http = new HttpClient
 {
-    Console.WriteLine($"Warning: Could not connect to SignalR Hub ({ex.Message}). API calls still work.");
-}
+    BaseAddress = new Uri(orderApiBaseUrl + "/"),
+    Timeout = TimeSpan.FromSeconds(15)
+};
 
-using var http = new HttpClient { BaseAddress = new Uri(orderApiBaseUrl) };
-
-while (true)
+while (!shutdownCts.IsCancellationRequested)
 {
-    Console.WriteLine();
-    Console.WriteLine("Menu:");
-    Console.WriteLine("  1. Create sample order (will Complete)");
-    Console.WriteLine("  2. Create invalid order (will Fail - qty > 100)");
-    Console.WriteLine("  3. Create custom order");
-    Console.WriteLine("  4. List all orders (GET /orders)");
-    Console.WriteLine("  5. Get order detail by ID (GET /orders/{id})");
-    Console.WriteLine("  0. Exit");
-    Console.Write("Select: ");
-
-    var choice = Console.ReadLine()?.Trim();
-    if (choice == "0")
+    PrintMenu();
+    var choice = ReadInput("Chọn chức năng: ");
+    if (choice is null || choice == "0")
     {
         break;
     }
@@ -64,90 +136,576 @@ while (true)
         switch (choice)
         {
             case "1":
-                await CreateOrderAsync(http, new CreateOrderRequest(
-                    CustomerName: "Nguyen Van A",
-                    CustomerEmail: "vana@example.com",
-                    Items: [new CreateOrderItemRequest("Mechanical Keyboard", 2, 1_500_000m)]
-                ));
+                await CreateOrderAndSubscribeAsync(new CreateOrderRequest(
+                    CustomerName: "Nguyễn Văn An",
+                    CustomerEmail: "nguyenvanan@example.com",
+                    Items:
+                    [
+                        new CreateOrderItemRequest("Bàn phím cơ Keychron K8", 2, 2_150_000m),
+                        new CreateOrderItemRequest("Chuột không dây Logitech MX", 1, 1_850_000m)
+                    ]));
                 break;
 
             case "2":
-                await CreateOrderAsync(http, new CreateOrderRequest(
-                    CustomerName: "Tran Thi B",
-                    CustomerEmail: "thib@example.com",
-                    Items: [new CreateOrderItemRequest("Limited GPU", 150, 20_000_000m)]
-                ));
+                await CreateOrderAndSubscribeAsync(new CreateOrderRequest(
+                    CustomerName: "Trần Thị Bình",
+                    CustomerEmail: "tranthibinh@example.com",
+                    Items:
+                    [
+                        new CreateOrderItemRequest("Card đồ họa RTX 5090 (Vượt tồn kho)", 150, 45_000_000m)
+                    ]));
                 break;
 
             case "3":
-                Console.Write("Customer name: ");
-                var customer = Console.ReadLine() ?? "Guest";
-                Console.Write("Product name: ");
-                var product = Console.ReadLine() ?? "Sample Product";
-                Console.Write("Quantity: ");
-                var qty = int.TryParse(Console.ReadLine(), out var parsedQty) ? parsedQty : 1;
-                Console.Write("Unit price: ");
-                var price = decimal.TryParse(Console.ReadLine(), out var parsedPrice) ? parsedPrice : 100_000m;
-
-                await CreateOrderAsync(http, new CreateOrderRequest(
-                    CustomerName: customer,
-                    CustomerEmail: null,
-                    Items: [new CreateOrderItemRequest(product, qty, price)]
-                ));
+                await CreateCustomOrderInteractiveAsync();
                 break;
 
             case "4":
-                var orders = await http.GetFromJsonAsync<List<OrderResponse>>("/orders") ?? [];
-                Console.WriteLine($"\nTotal orders: {orders.Count}");
-                foreach (var o in orders)
-                {
-                    Console.WriteLine($"- {o.Id} | {o.CustomerName} | {o.Status} | {o.TotalAmount:N0} | {o.CreatedAt:yyyy-MM-dd HH:mm:ss}");
-                }
+                await ListOrdersInteractiveAsync();
                 break;
 
             case "5":
-                Console.Write("Order ID: ");
-                var idText = Console.ReadLine()?.Trim();
-                var resp = await http.GetAsync($"/orders/{idText}");
-                if (!resp.IsSuccessStatusCode)
-                {
-                    Console.WriteLine($"Error {(int)resp.StatusCode}: {await resp.Content.ReadAsStringAsync()}");
-                }
-                else
-                {
-                    var detail = await resp.Content.ReadFromJsonAsync<OrderResponse>();
-                    if (detail is not null)
-                    {
-                        Console.WriteLine($"\nOrder {detail.Id} | {detail.CustomerName} | Status: {detail.Status}");
-                        Console.WriteLine($"Note: {detail.StatusNote}");
-                        foreach (var item in detail.Items)
-                        {
-                            Console.WriteLine($"  * {item.ProductName} x{item.Quantity} @ {item.UnitPrice:N0} = {item.Subtotal:N0}");
-                        }
-                    }
-                }
+                await ViewOrderDetailInteractiveAsync();
+                break;
+
+            case "6":
+                await WatchLiveNotificationsAsync();
+                break;
+
+            case "7":
+                await CheckSystemHealthAsync();
+                break;
+
+            case "8":
+                await CancelOrRetryOrderInteractiveAsync();
+                break;
+
+            case "9":
+                await ShowMetricsAsync();
                 break;
 
             default:
-                Console.WriteLine("Invalid choice.");
+                WriteColored("Lựa chọn không hợp lệ. Vui lòng chọn từ 0 đến 9.", ConsoleColor.Yellow);
                 break;
         }
     }
+    catch (OperationCanceledException) when (shutdownCts.IsCancellationRequested)
+    {
+        break;
+    }
     catch (Exception ex)
     {
-        Console.WriteLine($"Request error: {ex.Message}");
+        WriteColored($"Lỗi thực thi yêu cầu: {ex.Message}", ConsoleColor.Red);
     }
 }
 
-static async Task CreateOrderAsync(HttpClient http, CreateOrderRequest request)
+shutdownCts.Cancel();
+if (backgroundConnectTask is not null)
 {
-    var response = await http.PostAsJsonAsync("/orders", request);
+    try { await backgroundConnectTask; } catch { }
+}
+
+WriteColored("\nĐang thoát OrderClient. Tạm biệt!", ConsoleColor.Cyan);
+return;
+
+void PrintMenu()
+{
+    WriteLineSafe();
+    WriteColored($"--- MENU CHÍNH [SignalR: {FormatHubState(hubConnection.State)}] ---", ConsoleColor.White);
+    WriteLineSafe("  1. Tạo đơn hàng hợp lệ mẫu (Pending -> Processing -> Completed)");
+    WriteLineSafe("  2. Tạo đơn hàng lỗi mẫu (SL > 100 -> Failed)");
+    WriteLineSafe("  3. Tạo đơn hàng tùy chỉnh (hỗ trợ nhiều sản phẩm)");
+    WriteLineSafe("  4. Xem danh sách đơn hàng (GET /orders)");
+    WriteLineSafe("  5. Xem chi tiết đơn hàng theo ID (GET /orders/{id})");
+    WriteLineSafe("  6. Theo dõi thông báo thời gian thực (Live Watch SignalR)");
+    WriteLineSafe("  7. Kiểm tra trạng thái dịch vụ (Health & SignalR)");
+    WriteLineSafe("  8. Hủy đơn Pending hoặc Chạy lại đơn Failed/Cancelled");
+    WriteLineSafe("  9. Xem thống kê hiệu năng hệ thống (GET /orders/metrics)");
+    WriteLineSafe("  0. Thoát");
+}
+
+string? ReadInput(string prompt)
+{
+    lock (consoleLock)
+    {
+        Console.Write(prompt);
+    }
+
+    var line = Console.ReadLine();
+    return line?.Trim();
+}
+
+void PrintSignalREvent(OrderStatusChangedEvent evt, bool isGroupEvent)
+{
+    var color = GetStatusColor(evt.NewStatus);
+    var localTime = evt.OccurredAt.ToLocalTime();
+    var tag = isGroupEvent ? "SIGNALR-GROUP" : "SIGNALR";
+    var extra = new List<string>();
+    if (!string.IsNullOrWhiteSpace(evt.WorkerId)) extra.Add($"Worker: {evt.WorkerId}");
+    if (!string.IsNullOrWhiteSpace(evt.CorrelationId)) extra.Add($"Trace: {evt.CorrelationId}");
+    if (evt.ProcessingDurationMs.HasValue) extra.Add($"{evt.ProcessingDurationMs}ms");
+    var extraText = extra.Count > 0 ? $" [{string.Join(", ", extra)}]" : string.Empty;
+
+    WriteColored(
+        $"\n[{tag} {localTime:HH:mm:ss}] Đơn {evt.OrderId} ({evt.CustomerName}) | {evt.PreviousStatus} -> {evt.NewStatus}{extraText} | Tổng: {FormatVnd(evt.TotalAmount)} | {evt.Note}",
+        color);
+}
+
+async Task<bool> TryStartSignalRAsync(HubConnection conn, CancellationToken cancellationToken)
+{
+    try
+    {
+        await conn.StartAsync(cancellationToken);
+        WriteColored("Đã kết nối tới SignalR Notification Hub.", ConsoleColor.Green);
+        return true;
+    }
+    catch (OperationCanceledException)
+    {
+        return false;
+    }
+    catch (Exception ex)
+    {
+        WriteColored($"Chưa thể kết nối SignalR Hub ({ex.Message}).", ConsoleColor.DarkYellow);
+        return false;
+    }
+}
+
+async Task ConnectSignalRInBackgroundAsync(HubConnection conn, CancellationToken cancellationToken)
+{
+    while (!cancellationToken.IsCancellationRequested && conn.State == HubConnectionState.Disconnected)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
+            await conn.StartAsync(cancellationToken);
+            WriteColored("\n[SIGNALR] Đã tự động kết nối thành công tới Notification Hub!", ConsoleColor.Green);
+            return;
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch
+        {
+            // Keep retrying silently until NotificationService is up
+        }
+    }
+}
+
+async Task CreateOrderAndSubscribeAsync(CreateOrderRequest request)
+{
+    var response = await http.PostAsJsonAsync("orders", request, shutdownCts.Token);
     if (!response.IsSuccessStatusCode)
     {
-        Console.WriteLine($"Failed ({(int)response.StatusCode}): {await response.Content.ReadAsStringAsync()}");
+        var errBody = await response.Content.ReadAsStringAsync(shutdownCts.Token);
+        WriteColored($"Tạo đơn thất bại ({(int)response.StatusCode}): {errBody}", ConsoleColor.Red);
         return;
     }
 
-    var created = await response.Content.ReadFromJsonAsync<OrderResponse>();
-    Console.WriteLine($"Created order {created?.Id} with initial status '{created?.Status}'. Watch SignalR output for updates...");
+    var created = await response.Content.ReadFromJsonAsync<OrderResponse>(cancellationToken: shutdownCts.Token);
+    if (created is null)
+    {
+        WriteColored("Tạo đơn thành công nhưng không đọc được dữ liệu phản hồi.", ConsoleColor.Yellow);
+        return;
+    }
+
+    recentOrders.Insert(0, created);
+    WriteColored(
+        $"Đã tạo đơn {created.Id} | Khách hàng: {created.CustomerName} | Tổng: {FormatVnd(created.TotalAmount)} | Trạng thái: {created.Status}",
+        ConsoleColor.Green);
+
+    if (hubConnection.State == HubConnectionState.Connected)
+    {
+        try
+        {
+            await hubConnection.InvokeAsync("SubscribeToOrder", created.Id.ToString(), shutdownCts.Token);
+            Volatile.Write(ref subState.OrderId, created.Id.ToString());
+            WriteColored("Đang lắng nghe cập nhật trạng thái từ Worker qua SignalR...", ConsoleColor.DarkCyan);
+        }
+        catch
+        {
+            // Broadcast listener still receives events
+        }
+    }
+}
+
+async Task CreateCustomOrderInteractiveAsync()
+{
+    var customer = ReadInput("Tên khách hàng: ");
+    if (string.IsNullOrWhiteSpace(customer))
+    {
+        WriteColored("Tên khách hàng không được để trống.", ConsoleColor.Yellow);
+        return;
+    }
+
+    var email = ReadInput("Email khách hàng (Enter để bỏ qua): ");
+    if (string.IsNullOrWhiteSpace(email))
+    {
+        email = null;
+    }
+
+    var items = new List<CreateOrderItemRequest>();
+    while (true)
+    {
+        WriteColored($"\n--- Nhập sản phẩm #{items.Count + 1} ---", ConsoleColor.DarkCyan);
+        var product = ReadInput("Tên sản phẩm: ");
+        if (string.IsNullOrWhiteSpace(product))
+        {
+            WriteColored("Tên sản phẩm không được để trống.", ConsoleColor.Yellow);
+            continue;
+        }
+
+        var qtyInput = ReadInput("Số lượng (mặc định 1, >100 sẽ kích hoạt Failed): ");
+        var qty = int.TryParse(qtyInput, out var parsedQty) && parsedQty >= 1 ? parsedQty : 1;
+
+        var priceInput = ReadInput("Đơn giá VNĐ (mặc định 100000): ");
+        var price = decimal.TryParse(priceInput, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedPrice) && parsedPrice > 0
+            ? parsedPrice
+            : 100_000m;
+
+        items.Add(new CreateOrderItemRequest(product, qty, price));
+
+        var more = ReadInput("Thêm sản phẩm khác? (y/N): ");
+        if (!string.Equals(more, "y", StringComparison.OrdinalIgnoreCase))
+        {
+            break;
+        }
+    }
+
+    await CreateOrderAndSubscribeAsync(new CreateOrderRequest(customer, email, items));
+}
+
+async Task ListOrdersInteractiveAsync()
+{
+    var statusFilter = ReadInput("Lọc trạng thái (Enter = Tất cả, hoặc Pending / Processing / Completed / Failed): ");
+    var customerFilter = ReadInput("Lọc tên khách hàng (Enter = Tất cả): ");
+    var queryParams = new List<string>();
+    if (!string.IsNullOrWhiteSpace(statusFilter))
+    {
+        queryParams.Add($"status={Uri.EscapeDataString(statusFilter)}");
+    }
+    if (!string.IsNullOrWhiteSpace(customerFilter))
+    {
+        queryParams.Add($"customer={Uri.EscapeDataString(customerFilter)}");
+    }
+
+    var url = queryParams.Count == 0
+        ? "orders"
+        : $"orders?{string.Join("&", queryParams)}";
+
+    var resp = await http.GetAsync(url, shutdownCts.Token);
+    if (!resp.IsSuccessStatusCode)
+    {
+        WriteColored($"Lỗi {(int)resp.StatusCode}: {await resp.Content.ReadAsStringAsync(shutdownCts.Token)}", ConsoleColor.Red);
+        return;
+    }
+
+    var orders = await resp.Content.ReadFromJsonAsync<List<OrderResponse>>(cancellationToken: shutdownCts.Token) ?? [];
+    recentOrders = orders;
+
+    WriteColored($"\nDanh sách đơn hàng ({orders.Count} đơn):", ConsoleColor.Cyan);
+    if (orders.Count == 0)
+    {
+        WriteLineSafe("  (Không có đơn hàng nào)");
+        return;
+    }
+
+    for (var i = 0; i < orders.Count; i++)
+    {
+        var o = orders[i];
+        var itemSummary = string.Join(", ", o.Items.Select(x => $"{x.ProductName} x{x.Quantity}"));
+        WriteColored(
+            $"  [{i + 1}] {o.Id} | {o.Status,-10} | {o.CustomerName} | {FormatVnd(o.TotalAmount)} | {o.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}",
+            GetStatusColor(o.Status));
+        WriteLineSafe($"      Sản phẩm: {itemSummary}");
+        if (!string.IsNullOrWhiteSpace(o.StatusNote))
+        {
+            WriteLineSafe($"      Ghi chú:  {o.StatusNote}");
+        }
+    }
+}
+
+async Task ViewOrderDetailInteractiveAsync()
+{
+    var input = ReadInput("Nhập Mã đơn (GUID đầy đủ, tiền tố mã đơn, hoặc số thứ tự [1..N] từ danh sách gần nhất): ");
+    if (string.IsNullOrWhiteSpace(input))
+    {
+        return;
+    }
+
+    var resolvedId = ResolveOrderId(input, recentOrders);
+    var resp = await http.GetAsync($"orders/{Uri.EscapeDataString(resolvedId)}", shutdownCts.Token);
+    if (!resp.IsSuccessStatusCode)
+    {
+        WriteColored($"Lỗi {(int)resp.StatusCode}: {await resp.Content.ReadAsStringAsync(shutdownCts.Token)}", ConsoleColor.Red);
+        return;
+    }
+
+    var detail = await resp.Content.ReadFromJsonAsync<OrderResponse>(cancellationToken: shutdownCts.Token);
+    if (detail is null)
+    {
+        return;
+    }
+
+    WriteColored("\n==================== CHI TIẾT ĐƠN HÀNG ====================", ConsoleColor.Cyan);
+    WriteLineSafe($"Mã đơn:      {detail.Id}");
+    WriteLineSafe($"Khách hàng:  {detail.CustomerName} ({detail.CustomerEmail ?? "Không có email"})");
+    WriteColored($"Trạng thái:  {detail.Status}", GetStatusColor(detail.Status));
+    if (!string.IsNullOrWhiteSpace(detail.FailureReason))
+    {
+        WriteColored($"Lý do lỗi:   {detail.FailureReason}", ConsoleColor.Red);
+    }
+    else
+    {
+        WriteLineSafe($"Ghi chú:     {detail.StatusNote ?? "—"}");
+    }
+    WriteLineSafe($"Tạo lúc:     {detail.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
+    WriteLineSafe($"Cập nhật:    {detail.UpdatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
+    WriteLineSafe("Danh sách sản phẩm:");
+    foreach (var item in detail.Items)
+    {
+        WriteLineSafe($"  - {item.ProductName} | SL: {item.Quantity} | Đơn giá: {FormatVnd(item.UnitPrice)} | Thành tiền: {FormatVnd(item.Subtotal)}");
+    }
+    WriteColored($"TỔNG CỘNG:   {FormatVnd(detail.TotalAmount)}", ConsoleColor.Green);
+    WriteColored("===========================================================", ConsoleColor.Cyan);
+}
+
+async Task WatchLiveNotificationsAsync()
+{
+    if (hubConnection.State == HubConnectionState.Disconnected)
+    {
+        WriteColored("SignalR đang ngắt kết nối. Đang thử kết nối...", ConsoleColor.Yellow);
+        await TryStartSignalRAsync(hubConnection, shutdownCts.Token);
+    }
+
+    var target = ReadInput("Nhập mã đơn muốn theo dõi riêng (hoặc Enter để theo dõi TẤT CẢ sự kiện): ");
+    string? tempSubId = null;
+
+    if (!string.IsNullOrWhiteSpace(target) && hubConnection.State == HubConnectionState.Connected)
+    {
+        tempSubId = ResolveOrderId(target, recentOrders);
+        await hubConnection.InvokeAsync("SubscribeToOrder", tempSubId, shutdownCts.Token);
+        Volatile.Write(ref subState.OrderId, tempSubId);
+        WriteColored($"Đang theo dõi riêng đơn {tempSubId} (cùng tất cả sự kiện hệ thống).", ConsoleColor.Cyan);
+    }
+    else
+    {
+        WriteColored("Đang theo dõi tất cả thông báo trạng thái đơn hàng thời gian thực.", ConsoleColor.Cyan);
+    }
+
+    WriteColored("Nhấn Enter để quay lại Menu chính...", ConsoleColor.DarkGray);
+    Console.ReadLine();
+
+    if (!string.IsNullOrWhiteSpace(tempSubId) && hubConnection.State == HubConnectionState.Connected)
+    {
+        try
+        {
+            await hubConnection.InvokeAsync("UnsubscribeFromOrder", tempSubId, shutdownCts.Token);
+            if (Volatile.Read(ref subState.OrderId) == tempSubId)
+            {
+                Volatile.Write(ref subState.OrderId, null);
+            }
+        }
+        catch
+        {
+            // Ignore cleanup errors
+        }
+    }
+}
+
+async Task CheckSystemHealthAsync()
+{
+    WriteColored("\n--- KIỂM TRA TRẠNG THÁI HỆ THỐNG ---", ConsoleColor.Cyan);
+    WriteColored($"SignalR Client: {FormatHubState(hubConnection.State)} ({notificationHubUrl})",
+        hubConnection.State == HubConnectionState.Connected ? ConsoleColor.Green : ConsoleColor.Yellow);
+
+    if (hubConnection.State == HubConnectionState.Disconnected)
+    {
+        await TryStartSignalRAsync(hubConnection, shutdownCts.Token);
+    }
+
+    try
+    {
+        var apiResp = await http.GetAsync("health", shutdownCts.Token);
+        var body = await apiResp.Content.ReadAsStringAsync(shutdownCts.Token);
+        WriteColored($"Order API ({orderApiBaseUrl}/health): {(int)apiResp.StatusCode} {body}",
+            apiResp.IsSuccessStatusCode ? ConsoleColor.Green : ConsoleColor.Red);
+    }
+    catch (Exception ex)
+    {
+        WriteColored($"Order API ({orderApiBaseUrl}/health): Lỗi kết nối ({ex.Message})", ConsoleColor.Red);
+    }
+
+    try
+    {
+        var hubUri = new Uri(notificationHubUrl);
+        var notifHealthUrl = $"{hubUri.Scheme}://{hubUri.Authority}/health";
+        using var notifHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        var notifResp = await notifHttp.GetAsync(notifHealthUrl, shutdownCts.Token);
+        var body = await notifResp.Content.ReadAsStringAsync(shutdownCts.Token);
+        WriteColored($"Notification Service ({notifHealthUrl}): {(int)notifResp.StatusCode} {body}",
+            notifResp.IsSuccessStatusCode ? ConsoleColor.Green : ConsoleColor.Red);
+    }
+    catch (Exception ex)
+    {
+        WriteColored($"Notification Service (/health): Lỗi kết nối ({ex.Message})", ConsoleColor.Red);
+    }
+}
+
+static string ResolveOrderId(string input, List<OrderResponse> recent)
+{
+    if (int.TryParse(input, out var index) && index >= 1 && index <= recent.Count)
+    {
+        return recent[index - 1].Id.ToString();
+    }
+
+    var prefixMatch = recent.FirstOrDefault(o =>
+        o.Id.ToString().StartsWith(input, StringComparison.OrdinalIgnoreCase));
+    return prefixMatch is not null ? prefixMatch.Id.ToString() : input;
+}
+
+async Task CancelOrRetryOrderInteractiveAsync()
+{
+    var idInput = ReadInput("Nhập mã đơn (hoặc số thứ tự trong danh sách gần đây): ");
+    if (string.IsNullOrWhiteSpace(idInput)) return;
+
+    var orderId = ResolveOrderId(idInput, recentOrders);
+    var action = ReadInput("Chọn thao tác (1 = Hủy đơn Pending, 2 = Chạy lại đơn Failed/Cancelled): ");
+    var endpoint = action == "2" ? $"orders/{orderId}/retry" : $"orders/{orderId}/cancel";
+
+    var resp = await http.PostAsync(endpoint, null, shutdownCts.Token);
+    var body = await resp.Content.ReadAsStringAsync(shutdownCts.Token);
+    WriteColored($"Kết quả ({(int)resp.StatusCode}): {body}", resp.IsSuccessStatusCode ? ConsoleColor.Green : ConsoleColor.Yellow);
+}
+
+async Task ShowMetricsAsync()
+{
+    var metrics = await http.GetFromJsonAsync<OrderMetricsResponse>("orders/metrics", shutdownCts.Token);
+    if (metrics is null)
+    {
+        WriteColored("Không đọc được dữ liệu metrics.", ConsoleColor.Yellow);
+        return;
+    }
+
+    WriteColored("=== THỐNG KÊ HỆ THỐNG ===", ConsoleColor.Cyan);
+    WriteLineSafe($"  Tổng đơn: {metrics.TotalOrders} | Pending: {metrics.PendingCount} | Processing: {metrics.ProcessingCount} | Completed: {metrics.CompletedCount} | Failed: {metrics.FailedCount} | Cancelled: {metrics.CancelledCount}");
+    WriteLineSafe($"  Doanh thu hoàn thành: {FormatVnd(metrics.TotalCompletedRevenue)} | Tỉ lệ thành công: {metrics.SuccessRatePercent}% | TB xử lý: {metrics.AverageProcessingMs} ms | Outbox chờ: {metrics.PendingOutboxCount}");
+    if (metrics.OrdersByWorker.Count > 0)
+    {
+        WriteLineSafe("  Phân bổ theo Worker: " + string.Join(", ", metrics.OrdersByWorker.Select(kv => $"{kv.Key}={kv.Value}")));
+    }
+}
+
+static ConsoleColor GetStatusColor(string? status) => status switch
+{
+    "Pending" => ConsoleColor.Yellow,
+    "Processing" => ConsoleColor.Cyan,
+    "Completed" => ConsoleColor.Green,
+    "Failed" => ConsoleColor.Red,
+    "Cancelled" => ConsoleColor.DarkGray,
+    _ => ConsoleColor.White
+};
+
+static string FormatHubState(HubConnectionState state) => state switch
+{
+    HubConnectionState.Connected => "Đã kết nối",
+    HubConnectionState.Connecting => "Đang kết nối...",
+    HubConnectionState.Reconnecting => "Đang kết nối lại...",
+    _ => "Ngắt kết nối"
+};
+
+static string FormatVnd(decimal amount) =>
+    $"{amount.ToString("N0", CultureInfo.GetCultureInfo("vi-VN"))} đ";
+
+static (string ApiUrl, string HubUrl, bool ShowHelp) ParseArguments(string[] cliArgs)
+{
+    var apiUrl = Environment.GetEnvironmentVariable("ORDER_API_URL") ?? "http://localhost:5001";
+    var hubUrl = Environment.GetEnvironmentVariable("NOTIFICATION_HUB_URL") ?? "http://localhost:5002/hubs/orders";
+    var positional = new List<string>();
+
+    for (var i = 0; i < cliArgs.Length; i++)
+    {
+        var arg = cliArgs[i];
+        switch (arg.ToLowerInvariant())
+        {
+            case "-h":
+            case "--help":
+                return (apiUrl, hubUrl, true);
+
+            case "--api":
+            case "--api-url":
+                if (i + 1 < cliArgs.Length) apiUrl = cliArgs[++i];
+                break;
+
+            case "--hub":
+            case "--hub-url":
+                if (i + 1 < cliArgs.Length) hubUrl = cliArgs[++i];
+                break;
+
+            default:
+                if (arg.StartsWith("--api=", StringComparison.OrdinalIgnoreCase))
+                {
+                    apiUrl = arg["--api=".Length..];
+                }
+                else if (arg.StartsWith("--api-url=", StringComparison.OrdinalIgnoreCase))
+                {
+                    apiUrl = arg["--api-url=".Length..];
+                }
+                else if (arg.StartsWith("--hub=", StringComparison.OrdinalIgnoreCase))
+                {
+                    hubUrl = arg["--hub=".Length..];
+                }
+                else if (arg.StartsWith("--hub-url=", StringComparison.OrdinalIgnoreCase))
+                {
+                    hubUrl = arg["--hub-url=".Length..];
+                }
+                else if (arg.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                         arg.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                {
+                    positional.Add(arg);
+                }
+                break;
+        }
+    }
+
+    if (positional.Count >= 1) apiUrl = positional[0];
+    if (positional.Count >= 2) hubUrl = positional[1];
+
+    return (apiUrl.TrimEnd('/'), hubUrl.TrimEnd('/'), false);
+}
+
+static void PrintUsage()
+{
+    Console.WriteLine("Cách dùng: dotnet run --project src/OrderClient -- [tùy chọn]");
+    Console.WriteLine();
+    Console.WriteLine("Tùy chọn:");
+    Console.WriteLine("  --api, --api-url <url>   URL gốc của Order API (mặc định: $ORDER_API_URL hoặc http://localhost:5001)");
+    Console.WriteLine("  --hub, --hub-url <url>   URL của SignalR Hub (mặc định: $NOTIFICATION_HUB_URL hoặc http://localhost:5002/hubs/orders)");
+    Console.WriteLine("  -h, --help               Hiển thị hướng dẫn sử dụng");
+    Console.WriteLine();
+    Console.WriteLine("Ví dụ:");
+    Console.WriteLine("  dotnet run --project src/OrderClient -- --api http://localhost:5001 --hub http://localhost:5002/hubs/orders");
+}
+
+sealed class SubscriptionState
+{
+    public string? OrderId;
+}
+
+sealed class ForeverRetryPolicy : IRetryPolicy
+{
+    private static readonly TimeSpan[] Delays =
+    [
+        TimeSpan.Zero,
+        TimeSpan.FromSeconds(2),
+        TimeSpan.FromSeconds(5),
+        TimeSpan.FromSeconds(5),
+        TimeSpan.FromSeconds(10)
+    ];
+
+    public TimeSpan? NextRetryDelay(RetryContext retryContext)
+    {
+        var index = Math.Min((int)retryContext.PreviousRetryCount, Delays.Length - 1);
+        return Delays[index];
+    }
 }

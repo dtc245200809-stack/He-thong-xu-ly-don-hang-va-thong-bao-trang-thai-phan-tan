@@ -19,21 +19,42 @@ public class OrderNotificationHub : Hub
 
     public override Task OnDisconnectedAsync(Exception? exception)
     {
-        _logger.LogInformation("SignalR client disconnected: {ConnectionId}", Context.ConnectionId);
+        if (exception is not null)
+        {
+            _logger.LogWarning(exception, "SignalR client disconnected with error: {ConnectionId}", Context.ConnectionId);
+        }
+        else
+        {
+            _logger.LogInformation("SignalR client disconnected: {ConnectionId}", Context.ConnectionId);
+        }
+
         return base.OnDisconnectedAsync(exception);
     }
 
     public async Task SubscribeToOrder(string orderId)
     {
-        await Groups.AddToGroupAsync(Context.ConnectionId, GetOrderGroupName(orderId));
-        _logger.LogInformation("Client {ConnectionId} subscribed to order {OrderId}", Context.ConnectionId, orderId);
+        if (string.IsNullOrWhiteSpace(orderId))
+        {
+            return;
+        }
+
+        var groupName = GetOrderGroupName(orderId);
+        await Groups.AddToGroupAsync(Context.ConnectionId, groupName);
+        _logger.LogInformation("Client {ConnectionId} subscribed to group {GroupName}", Context.ConnectionId, groupName);
     }
 
     public async Task UnsubscribeFromOrder(string orderId)
     {
-        await Groups.RemoveFromGroupAsync(Context.ConnectionId, GetOrderGroupName(orderId));
-        _logger.LogInformation("Client {ConnectionId} unsubscribed from order {OrderId}", Context.ConnectionId, orderId);
+        if (string.IsNullOrWhiteSpace(orderId))
+        {
+            return;
+        }
+
+        var groupName = GetOrderGroupName(orderId);
+        await Groups.RemoveFromGroupAsync(Context.ConnectionId, groupName);
+        _logger.LogInformation("Client {ConnectionId} unsubscribed from group {GroupName}", Context.ConnectionId, groupName);
     }
 
-    public static string GetOrderGroupName(string orderId) => $"order-{orderId}";
+    public static string GetOrderGroupName(string orderId) =>
+        $"order-{orderId.Trim().ToLowerInvariant()}";
 }

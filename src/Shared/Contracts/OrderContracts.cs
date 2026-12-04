@@ -4,15 +4,19 @@ using Shared.Entities;
 namespace Shared.Contracts;
 
 public record CreateOrderRequest(
-    [property: Required, StringLength(150, MinimumLength = 1)] string CustomerName,
-    [property: EmailAddress] string? CustomerEmail,
-    [property: Required, MinLength(1)] List<CreateOrderItemRequest> Items
+    [Required, StringLength(150, MinimumLength = 1)] string CustomerName,
+    [EmailAddress] string? CustomerEmail,
+    [Required, MinLength(1)] List<CreateOrderItemRequest> Items
 );
 
 public record CreateOrderItemRequest(
-    [property: Required, StringLength(150, MinimumLength = 1)] string ProductName,
-    [property: Range(1, 10000)] int Quantity,
-    [property: Range(0.01, 1000000000)] decimal UnitPrice = 100000m
+    [Required, StringLength(150, MinimumLength = 1)] string ProductName,
+    [Range(1, 10000)] int Quantity,
+    [Range(0.01, 1000000000)] decimal UnitPrice = 100000m
+);
+
+public record BatchCreateOrderRequest(
+    [Required, MinLength(1), MaxLength(50)] List<CreateOrderRequest> Orders
 );
 
 public record OrderItemResponse(
@@ -21,6 +25,15 @@ public record OrderItemResponse(
     int Quantity,
     decimal UnitPrice,
     decimal Subtotal
+);
+
+public record OrderStatusHistoryResponse(
+    Guid Id,
+    string PreviousStatus,
+    string NewStatus,
+    string? Note,
+    string? Actor,
+    DateTime OccurredAt
 );
 
 public record OrderResponse(
@@ -32,13 +45,24 @@ public record OrderResponse(
     decimal TotalAmount,
     DateTime CreatedAt,
     DateTime UpdatedAt,
-    List<OrderItemResponse> Items
-);
+    List<OrderItemResponse> Items,
+    string? CorrelationId = null,
+    string? ProcessedByWorker = null,
+    long? ProcessingDurationMs = null,
+    List<OrderStatusHistoryResponse>? StatusHistory = null
+)
+{
+    public string? FailureReason =>
+        string.Equals(Status, nameof(OrderStatus.Failed), StringComparison.OrdinalIgnoreCase)
+            ? StatusNote
+            : null;
+}
 
 public record ProcessOrderMessage(
     Guid OrderId,
     string CustomerName,
-    DateTime CreatedAt
+    DateTime CreatedAt,
+    string? CorrelationId = null
 );
 
 public record OrderStatusChangedEvent(
@@ -49,7 +73,47 @@ public record OrderStatusChangedEvent(
     string NewStatus,
     string? Note,
     decimal TotalAmount,
-    DateTime OccurredAt
+    DateTime OccurredAt,
+    string? CorrelationId = null,
+    string? WorkerId = null,
+    long? ProcessingDurationMs = null
+);
+
+public record ProductResponse(
+    Guid Id,
+    string Sku,
+    string Name,
+    decimal UnitPrice,
+    int StockQuantity,
+    DateTime UpdatedAt
+);
+
+public record RestockProductRequest(
+    [Range(1, 100000)] int Quantity
+);
+
+public record OrderMetricsResponse(
+    int TotalOrders,
+    int PendingCount,
+    int ProcessingCount,
+    int CompletedCount,
+    int FailedCount,
+    int CancelledCount,
+    decimal TotalCompletedRevenue,
+    double AverageProcessingMs,
+    double SuccessRatePercent,
+    int PendingOutboxCount,
+    Dictionary<string, int> OrdersByWorker
+);
+
+public record DeadLetterMessageInfo(
+    string? OrderId,
+    string? CustomerName,
+    string? FailureReason,
+    string? WorkerId,
+    string? CorrelationId,
+    string? FailedAt,
+    string RawPayload
 );
 
 public static class OrderMappingExtensions
@@ -69,6 +133,28 @@ public static class OrderMappingExtensions
             Quantity: i.Quantity,
             UnitPrice: i.UnitPrice,
             Subtotal: i.Quantity * i.UnitPrice
-        )).ToList()
+        )).ToList(),
+        CorrelationId: order.CorrelationId,
+        ProcessedByWorker: order.ProcessedByWorker,
+        ProcessingDurationMs: order.ProcessingDurationMs,
+        StatusHistory: order.StatusHistory
+            .OrderBy(h => h.OccurredAt)
+            .Select(h => new OrderStatusHistoryResponse(
+                Id: h.Id,
+                PreviousStatus: h.PreviousStatus,
+                NewStatus: h.NewStatus,
+                Note: h.Note,
+                Actor: h.Actor,
+                OccurredAt: h.OccurredAt))
+            .ToList()
+    );
+
+    public static ProductResponse ToResponse(this Product product) => new(
+        Id: product.Id,
+        Sku: product.Sku,
+        Name: product.Name,
+        UnitPrice: product.UnitPrice,
+        StockQuantity: product.StockQuantity,
+        UpdatedAt: product.UpdatedAt
     );
 }
